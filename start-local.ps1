@@ -1,20 +1,36 @@
 ﻿# SQLBot 本地开发一键启动脚本（Windows / PowerShell）
-# 依赖：D:\pgsql（PostgreSQL 17 + pgvector）、backend\.venv、frontend\node_modules
+# 依赖：PostgreSQL 17 + pgvector、Python 3.11 环境、frontend\node_modules
 
 param(
-    [switch]$RestartBackend
+    [switch]$RestartBackend,
+    [string]$PythonPath = $env:SQLBOT_PYTHON,
+    [string]$PostgresHome = $env:SQLBOT_PG_HOME
 )
 
 $root = $PSScriptRoot
-$pgHome = 'D:\pgsql'
+$pgHome = if ($PostgresHome) { $PostgresHome } else { 'D:\pgsql' }
 $logs = Join-Path $root 'logs'
 New-Item -ItemType Directory -Force -Path $logs | Out-Null
+
+if (-not $PythonPath) {
+    $pythonCandidates = @(
+        $(if ($env:CONDA_PREFIX) { Join-Path $env:CONDA_PREFIX 'python.exe' }),
+        'D:\minaconda\envs\sqlbot1\python.exe',
+        (Join-Path $root 'backend\.venv\Scripts\python.exe')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+    $PythonPath = $pythonCandidates | Select-Object -First 1
+}
+
+if (-not $PythonPath -or -not (Test-Path -LiteralPath $PythonPath)) {
+    throw '未找到 Python 解释器。请激活 Conda 环境，或通过 -PythonPath / SQLBOT_PYTHON 指定 Python 3.11。'
+}
 
 function Test-Port([int]$port) {
     return [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
 }
 
 Write-Host '=== SQLBot 本地环境启动 ===' -ForegroundColor Cyan
+Write-Host "Python：$PythonPath" -ForegroundColor DarkGray
 
 # 1) PostgreSQL
 if (Test-Port 5432) {
@@ -50,7 +66,7 @@ if (Test-Port 8000) {
     Write-Host '[2/3] 后端已在运行 (http://localhost:8000)' -ForegroundColor Green
 } else {
     Write-Host '[2/3] 启动后端（首次加载约 1 分钟）...'
-    Start-Process -FilePath (Join-Path $root 'backend\.venv\Scripts\python.exe') `
+    Start-Process -FilePath $PythonPath `
         -ArgumentList @('-u', '-m', 'uvicorn', 'main:app', '--host', '0.0.0.0', '--port', '8000', '--workers', '1') `
         -WorkingDirectory (Join-Path $root 'backend') `
         -RedirectStandardOutput "$logs\backend_out.log" `
