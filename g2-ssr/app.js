@@ -73,8 +73,14 @@ function toPost(req, res) {
     req.on('data', function (chunk) {
         bodyChunks.push(chunk)
     }).on('end', async () => {
-        const completeBodyBuffer = Buffer.concat(bodyChunks);
-        await GenerateCharts(JSON.parse(completeBodyBuffer.toString('utf8')))
-        res.end('complete');
+        try {
+            const completeBodyBuffer = Buffer.concat(bodyChunks);
+            await GenerateCharts(JSON.parse(completeBodyBuffer.toString('utf8')))
+            res.end('complete');
+        } catch (error) {
+            console.error('Chart rendering failed:', error);
+            res.statusCode = 400;
+            res.end('chart rendering failed');
+        }
     });
 }

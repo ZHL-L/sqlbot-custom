@@ -199,5 +199,6 @@ sqlbot-xpack
 /.venv/
 /backend/.venv/
 /frontend/node_modules/
+/.tools/
 /.env.*
 !/.env.example
