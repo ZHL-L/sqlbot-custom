@@ -1,5 +1,5 @@
 from sqlmodel import Field, SQLModel,BigInteger
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from enum import Enum
 from pydantic import BaseModel
@@ -68,7 +68,7 @@ class SystemLog(SQLModel, table=True):
     user_agent: Optional[str] = Field(default=None)
     execution_time: int = Field(default=0, description="执行时间(毫秒)", sa_type=BigInteger())
     error_message: Optional[str] = Field(default=None)
-    create_time: datetime = Field(default_factory=datetime.now)
+    create_time: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     module: Optional[str] = Field(default=None)
     oid: Optional[int] = Field(default=None, sa_type=BigInteger())
     resource_id: Optional[str] = Field(default=None)

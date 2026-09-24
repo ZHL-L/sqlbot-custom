@@ -29,6 +29,7 @@ from apps.system.crud.assistant import get_out_ds_conf
 from apps.system.schemas.system_schema import AssistantOutDsSchema
 from common.core.deps import Trans
 from common.utils.utils import SQLBotLogUtil, equals_ignore_case
+from common.utils.sqlserver_probe import check_sqlserver_connection, execute_sqlserver_query
 from fastapi import HTTPException
 from apps.db.es_engine import get_es_connect, get_es_index, get_es_fields, get_es_data_by_http
 from common.core.config import settings
@@ -293,6 +294,24 @@ def check_connection(trans: Optional[Trans], ds: CoreDatasource | AssistantOutDs
     if isinstance(ds, AssistantOutDsSchema):
         out_conf = get_out_ds_conf(ds, 10)
         ds.configuration = out_conf
+
+    if equals_ignore_case(ds.type, 'sqlServer'):
+        try:
+            conf = DatasourceConf(**json.loads(aes_decrypt(ds.configuration)))
+            options = get_extra_config(conf)
+            if conf.lowVersion is None or conf.lowVersion:
+                options['tds_version'] = '7.0'
+            check_sqlserver_connection(dict(
+                server=conf.host, port=str(conf.port), user=conf.username,
+                password=conf.password, database=conf.database, **options,
+            ))
+            return True
+        except Exception as e:
+            SQLBotLogUtil.error(f"Datasource {ds.id} connection check failed: {type(e).__name__}")
+            if is_raise:
+                message = trans('i18n_ds_invalid') if trans else 'Invalid datasource'
+                raise HTTPException(status_code=500, detail=f'{message}: {e}') from e
+            return False
 
     db = DB.get_db(ds.type)
     if db.connect_type == ConnectType.sqlalchemy:
@@ -764,6 +783,48 @@ def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=
     is_safe, error_reason = check_sql_read(sql, ds)
     if not is_safe:
         raise ValueError(f"SQL can only contain read operations: {error_reason}")
+
+    if equals_ignore_case(ds.type, 'sqlServer'):
+        conf = DatasourceConf(**json.loads(aes_decrypt(ds.configuration)))
+        options = get_extra_config(conf)
+        if conf.lowVersion is None or conf.lowVersion:
+            options['tds_version'] = '7.0'
+        connect_kwargs = dict(
+            server=conf.host,
+            port=str(conf.port),
+            user=conf.username,
+            password=conf.password,
+            database=conf.database,
+            **options,
+        )
+        try:
+            description, res = execute_sqlserver_query(
+                connect_kwargs,
+                sql,
+                timeout=max(1, conf.timeout or 30),
+            )
+            columns = [field[0] for field in description]
+            if not origin_column:
+                columns = [column.lower() for column in columns]
+            fields_info = [
+                {
+                    'name': column,
+                    'is_numeric': is_numeric_type_code(description[index][1], 'mssql'),
+                }
+                for index, column in enumerate(columns)
+            ]
+            result_list = [
+                {str(columns[i]): convert_value(value) for i, value in enumerate(tuple_item)}
+                for tuple_item in res
+            ]
+            return {
+                'fields': columns,
+                'data': result_list,
+                'fields_info': fields_info,
+                'sql': bytes.decode(base64.b64encode(bytes(sql, 'utf-8'))),
+            }
+        except Exception as ex:
+            raise ParseSQLResultError(str(ex)) from ex
 
     db = DB.get_db(ds.type)
     if db.connect_type == ConnectType.sqlalchemy:
