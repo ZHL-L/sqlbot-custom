@@ -20,6 +20,9 @@ from apps.system.schemas.system_schema import AssistantOutDsSchema
 from common.core.deps import CurrentAssistant, SessionDep, CurrentUser, Trans
 from common.utils.data_format import DataFormat
 from common.utils.utils import extract_nested_json, SQLBotLogUtil
+from apps.sales.guards import web_context, guard_record, deny_raw_sales
+from apps.sales.policy import get_policy
+from apps.mcp.sales_access import SalesAccessDenied
 
 
 def get_chat_record_by_id(session: SessionDep, record_id: int):
@@ -63,6 +66,10 @@ def list_chats(session: SessionDep, current_user: CurrentUser) -> List[ChatItem]
     )
     chart_list = []
     for chat, latest_record_time in results:
+        try:
+            web_context(session, current_user, chat)
+        except SalesAccessDenied:
+            continue
         item = ChatItem(**chat.model_dump())
         item.latest_record_time = latest_record_time
         chart_list.append(item)
@@ -70,6 +77,9 @@ def list_chats(session: SessionDep, current_user: CurrentUser) -> List[ChatItem]
 
 
 def list_recent_questions(session: SessionDep, current_user: CurrentUser, datasource_id: int) -> List[str]:
+    if get_policy().protects(datasource_id):
+        # Never suggest questions from unbound or revoked conversations.
+        return []
     chat_records = (
         session.query(
             ChatRecord.question
@@ -251,6 +261,7 @@ def get_chat_chart_config(session: SessionDep, chat_record_id: int):
 
 
 def get_chart_data_with_user(session: SessionDep, current_user: CurrentUser, chat_record_id: int):
+    guard_record(session, current_user, chat_record_id)
     stmt = select(ChatRecord.data).where(and_(ChatRecord.id == chat_record_id, ChatRecord.create_by == current_user.id))
     res = session.execute(stmt)
     for row in res:
@@ -262,13 +273,22 @@ def get_chart_data_with_user(session: SessionDep, current_user: CurrentUser, cha
 
 
 def get_chart_data_with_user_live(session: SessionDep, current_user: CurrentUser, chat_record_id: int):
+    ctx = guard_record(session, current_user, chat_record_id)
     stmt = select(ChatRecord.datasource, ChatRecord.sql).where(
         and_(ChatRecord.id == chat_record_id, ChatRecord.create_by == current_user.id))
     row = session.execute(stmt).first()
+    if ctx:
+        from apps.mcp.sales_dataset import compile_scoped_sql
+        ctx.validate(row.datasource)
+        result = exec_sql(ds=get_ds(session, row.datasource),
+                          sql=row.sql, origin_column=False, sales_context=ctx)
+        ctx.validate(row.datasource)
+        return result
     return get_chart_data_ds(session, row.datasource, row.sql)
 
 
 def get_chart_data_ds(session: SessionDep, ds_id, sql):
+    deny_raw_sales(ds_id)
     json_result: Dict[str, Any] = {'status': 'success', 'data': [], 'message': ''}
     try:
         datasource = get_ds(session, ds_id)
@@ -302,6 +322,7 @@ def get_chat_chart_data(session: SessionDep, chat_record_id: int):
 
 
 def get_chat_predict_data_with_user(session: SessionDep, current_user: CurrentUser, chat_record_id: int):
+    guard_record(session, current_user, chat_record_id)
     stmt = select(ChatRecord.predict_data).where(
         and_(ChatRecord.id == chat_record_id, ChatRecord.create_by == current_user.id))
     res = session.execute(stmt)
@@ -338,6 +359,7 @@ def get_chat_with_records(session: SessionDep, chart_id: int, current_user: Curr
     chat = session.get(Chat, chart_id)
     if not chat:
         raise Exception(f"Chat with id {chart_id} not found")
+    web_context(session, current_user, chat, assistant=current_assistant)
     if chat.create_by != current_user.id:
         raise Exception(f"Chat with id {chart_id} not Owned by the current user")
     chat_info = ChatInfo(**chat.model_dump())
@@ -502,6 +524,7 @@ def get_chat_with_records(session: SessionDep, chart_id: int, current_user: Curr
     if record_times:
         chat_info.latest_record_time = max(record_times)
 
+    web_context(session, current_user, chat, assistant=current_assistant)
     return chat_info
 
 
@@ -592,6 +615,7 @@ def get_chat_log_history(session: SessionDep, chat_record_id: int, current_user:
         ChatLogHistory: 包含历史步骤和时间信息的对象
     """
     # 1. 首先验证ChatRecord存在且属于当前用户
+    guard_record(session, current_user, chat_record_id)
     chat_record = session.get(ChatRecord, chat_record_id)
     if not chat_record:
         raise Exception(f"ChatRecord with id {chat_record_id} not found")

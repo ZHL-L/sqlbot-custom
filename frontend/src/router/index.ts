@@ -167,6 +167,12 @@ export const routes = [
     meta: { hidden: true },
     children: [
       {
+        path: 'sales-access',
+        name: 'sales-access',
+        component: () => import('@/views/system/sales-access/index.vue'),
+        meta: { title: '销售组织权限', iconActive: 'user', iconDeActive: 'noUser' },
+      },
+      {
         path: 'user',
         name: 'user',
         component: User,

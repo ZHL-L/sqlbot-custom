@@ -25,6 +25,10 @@ from common.audit.schemas.logger_decorator import LogConfig, system_log
 from common.core.deps import CurrentAssistant, SessionDep, CurrentUser, Trans
 from common.utils.command_utils import parse_quick_command
 from common.utils.data_format import DataFormat
+from apps.sales.guards import web_context, web_scope, guard_record
+from apps.sales.policy import get_policy
+from apps.mcp.sales_access import SalesAccessDenied
+from apps.sales.notices import sales_notice, failure_response
 
 router = APIRouter(tags=["Data Q&A"], prefix="/chat")
 
@@ -158,7 +162,11 @@ async def delete(session: SessionDep, current_user: CurrentUser, chart_id: int, 
 ))
 async def start_chat(session: SessionDep, current_user: CurrentUser, create_chat_obj: CreateChat):
     try:
-        return create_chat(session, current_user, create_chat_obj)
+        if get_policy().protects(create_chat_obj.datasource):
+            web_scope(session, current_user, create_chat_obj.datasource)
+        result = create_chat(session, current_user, create_chat_obj)
+        web_context(session, current_user, session.get(Chat, result.id), allow_bind=True)
+        return result
     except Exception as e:
         raise HTTPException(
             status_code=500,
@@ -196,6 +204,7 @@ async def ask_recommend_questions(session: SessionDep, current_user: CurrentUser
         yield 'data:' + orjson.dumps({'content': '[]', 'type': 'recommended_question'}).decode() + '\n\n'
 
     try:
+        guard_record(session, current_user, chat_record_id)
         record = get_chat_record_by_id(session, chat_record_id)
 
         if not record:
@@ -261,6 +270,16 @@ async def question_answer_inner(session: SessionDep, current_user: CurrentUser, 
                                 finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, embedding: bool = False,
                                 return_img: bool = True):
     try:
+        chat = session.get(Chat, request_question.chat_id)
+        if chat and not request_question._sales_context:
+            effective_ds = chat.datasource or request_question.datasource_id
+            scope_chat = chat.model_copy(update={'datasource': effective_ds})
+            request_question._sales_context = web_context(session, current_user, scope_chat,
+                allow_bind=True, assistant=current_assistant)
+        if request_question._sales_context:
+            request_question._sales_context.validate()
+            if any(c in request_question.question.lower() for c in ('/analysis', '/predict', '/regenerate')):
+                raise SalesAccessDenied('销售组织权限模式请直接提出新问题，暂不支持快捷分析、预测或重新生成')
         command, text_before_command, record_id, warning_info = parse_quick_command(request_question.question)
         if command:
             # todo 对话界面下，暂不支持分析和预测，需要改造前端
@@ -335,7 +354,8 @@ async def question_answer_inner(session: SessionDep, current_user: CurrentUser, 
         if stream:
             def _err(_e: Exception):
                 if in_chat:
-                    yield 'data:' + orjson.dumps({'content': str(_e), 'type': 'error'}).decode() + '\n\n'
+                    content = orjson.dumps(sales_notice(_e)).decode() if isinstance(_e, SalesAccessDenied) else str(_e)
+                    yield 'data:' + orjson.dumps({'content': content, 'type': 'error'}).decode() + '\n\n'
                 else:
                     yield f'&#x274c; **ERROR:**\n'
                     yield f'> {str(_e)}\n'
@@ -343,7 +363,7 @@ async def question_answer_inner(session: SessionDep, current_user: CurrentUser, 
             return StreamingResponse(_err(e), media_type="text/event-stream")
         else:
             return JSONResponse(
-                content={'message': str(e)},
+                content=failure_response(e) if isinstance(e, SalesAccessDenied) else {'message': str(e)},
                 status_code=500,
             )
 
@@ -362,12 +382,13 @@ async def stream_sql(session: SessionDep, current_user: CurrentUser, request_que
 
         if stream:
             def _err(_e: Exception):
-                yield 'data:' + orjson.dumps({'content': str(_e), 'type': 'error'}).decode() + '\n\n'
+                content = orjson.dumps(sales_notice(_e)).decode() if isinstance(_e, SalesAccessDenied) else str(_e)
+                yield 'data:' + orjson.dumps({'content': content, 'type': 'error'}).decode() + '\n\n'
 
             return StreamingResponse(_err(e), media_type="text/event-stream")
         else:
             return JSONResponse(
-                content={'message': str(e)},
+                content=failure_response(e) if isinstance(e, SalesAccessDenied) else {'message': str(e)},
                 status_code=500,
             )
     if stream:
@@ -399,6 +420,8 @@ async def analysis_or_predict_question(session: SessionDep, current_user: Curren
 async def analysis_or_predict(session: SessionDep, current_user: CurrentUser, chat_record_id: int, action_type: str,
                               current_assistant: CurrentAssistant, in_chat: bool = True, stream: bool = True):
     try:
+        if guard_record(session, current_user, chat_record_id):
+            raise SalesAccessDenied('销售组织权限模式暂不支持独立分析或预测，请直接提出新问题')
         if action_type != 'analysis' and action_type != 'predict':
             raise Exception(f"Type {action_type} Not Found")
         record: ChatRecord | None = None
@@ -470,6 +493,7 @@ async def analysis_or_predict(session: SessionDep, current_user: CurrentUser, ch
 @router.get("/record/{chat_record_id}/excel/export/{chat_id}", summary=f"{PLACEHOLDER_PREFIX}export_chart_data")
 @system_log(LogConfig(operation_type=OperationType.EXPORT, module=OperationModules.CHAT, resource_id_expr="chat_id", ))
 async def export_excel(session: SessionDep, current_user: CurrentUser, chat_record_id: int, chat_id: int, trans: Trans):
+    scope_context = guard_record(session, current_user, chat_record_id)
     chat_record = session.get(ChatRecord, chat_record_id)
     if not chat_record:
         raise HTTPException(
@@ -558,4 +582,6 @@ async def export_excel(session: SessionDep, current_user: CurrentUser, chat_reco
         return io.BytesIO(buffer.getvalue())
 
     result = await asyncio.to_thread(inner)
+    if scope_context:
+        scope_context.validate()
     return StreamingResponse(result, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

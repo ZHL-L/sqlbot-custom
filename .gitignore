@@ -202,3 +202,4 @@ sqlbot-xpack
 /.tools/
 /.env.*
 !/.env.example
+!/.env.wecom.example

@@ -1,0 +1,46 @@
+"""Safe, actionable notices shared by web and authenticated MCP responses."""
+import re
+from apps.mcp.sales_access import SalesAccessDenied
+from .tables import ORGANIZATIONS
+
+MESSAGES = {
+    'sales_access_denied': ('暂未开通销售问数权限',
+        '当前账号或当前入口尚未开通销售问数权限。请联系管理员核对账号绑定、可用入口和销售组织授权，开通后再提问。'),
+    'sales_scope_changed': ('查询权限已更新',
+        '为了按最新权限查询，请新建对话后重新提问。若仍无法查询，请联系管理员确认你的销售组织范围。'),
+    'sales_org_denied': ('这个问题超出了当前查询范围',
+        '问题涉及尚未授权的销售组织，本次没有查询这些组织的数据。请改问已授权组织，或联系管理员申请访问。'),
+    'sales_query_unsupported': ('这个问题暂时无法完成',
+        '暂时无法为这个问题生成支持的查询。请说明销售组织、时间范围和统计指标后重新提问；如果仍然失败，请联系管理员协助排查。这不代表你的组织权限被取消。'),
+    'sales_query_failed': ('这次查询暂未完成',
+        '请稍后重新提问，或把时间范围和统计指标说得更具体。如果仍然失败，请联系管理员协助排查。'),
+}
+
+
+def sales_notice(exc=None, *, code=None):
+    key = code or getattr(exc, 'code', 'sales_access_denied')
+    key = key if key in MESSAGES else 'sales_access_denied'
+    title, message = MESSAGES[key]
+    allowed = getattr(exc, 'allowed_orgs', None)
+    if allowed is not None:
+        names = dict(ORGANIZATIONS)
+        labels = [names.get(i, f'组织 {i}') for i in allowed]
+        message += '\n当前可查询：' + ('、'.join(labels) if labels else '暂无') + '。'
+    return dict(type='sales-notice', code=key, title=title, message=message)
+
+
+def failure_response(exc=None, *, code=None):
+    notice = sales_notice(exc, code=code)
+    return dict(success=False, error=notice['code'], notice=notice)
+
+
+def check_question_scope(question, scope):
+    # UX-only early feedback for explicit organization names. This is deliberately
+    # conservative (e.g. customer cities are not organization requests). SQL row
+    # filtering remains the security boundary for all other phrasings and aliases.
+    if scope.org_ids is None:
+        return
+    requested = {oid for oid, name in ORGANIZATIONS if re.search(
+        re.escape(name.removesuffix('公司')) + r'\s*(?:销售组织|分公司|公司|机构|组织)', question)}
+    if requested - set(scope.org_ids):
+        raise SalesAccessDenied(code='sales_org_denied', allowed_orgs=scope.org_ids)

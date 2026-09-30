@@ -3,6 +3,7 @@ import urllib.parse
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    Field,
     AnyUrl,
     BeforeValidator,
     PostgresDsn,
@@ -29,6 +30,10 @@ class Settings(BaseSettings):
         extra="ignore",
     )
     PROJECT_NAME: str = "SQLBot"
+    # Set only in the local/server .env, never in committed examples.
+    WECOM_SCOPE_KEY: str = Field(default="", repr=False)
+    WECOM_SALES_ACCESS_FILE: str = ""
+    WECOM_SCOPE_STATE_FILE: str = ""
     #CONTEXT_PATH: str = "/sqlbot"
     CONTEXT_PATH: str = ""
     SECRET_KEY: str = secrets.token_urlsafe(32)

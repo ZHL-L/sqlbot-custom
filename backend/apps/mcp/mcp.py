@@ -1,6 +1,9 @@
 # Author: Junjun
 # Date: 2025/7/1
 import json
+import base64
+import tempfile
+from pathlib import Path
 from datetime import timedelta
 from typing import Optional
 
@@ -8,7 +11,7 @@ import jwt
 from fastapi import HTTPException, status, APIRouter
 # from fastapi.security import OAuth2PasswordBearer
 from jwt.exceptions import InvalidTokenError
-from pydantic import ValidationError
+from pydantic import ValidationError, BaseModel, Field
 from sqlmodel import select
 
 from apps.chat.api.chat import create_chat, question_answer_inner
@@ -30,12 +33,156 @@ from common.core.config import settings
 from common.core.deps import SessionDep, Trans
 from common.core.schemas import TokenPayload, XOAuth2PasswordBearer, Token
 from common.core.security import create_access_token
+from apps.mcp.sales_access import SalesAccessDenied, authorize_sales_member
+from apps.mcp.sales_gateway import (DEFAULT_POLICY, DEFAULT_STATE, ScopeStore, SalesContext,
+                                    verify_delegation, may_reuse_chat)
+from apps.sales.policy import get_policy, UnifiedSalesContext
+from apps.sales.conversations import account_user, WecomSalesContext
+from apps.sales.notices import failure_response, MESSAGES
 
 reusable_oauth2 = XOAuth2PasswordBearer(
     tokenUrl=f"{settings.API_V1_STR}/login/access-token"
 )
 
 router = APIRouter(tags=["mcp"], prefix="/mcp")
+
+
+class WecomSalesRequest(BaseModel):
+    token: str
+    userid: str
+    oid: str
+    datasource_id: int
+    question: str = ""
+    chat_id: Optional[int] = None
+    custom_model: str = ""
+    return_img: bool = True
+    timestamp: int
+    nonce: str
+    signature: str = Field(repr=False)
+
+
+def wecom_authority(session, req, action):
+    store = ScopeStore(settings.WECOM_SCOPE_STATE_FILE or DEFAULT_STATE)
+    policy_path = Path(settings.WECOM_SALES_ACCESS_FILE or DEFAULT_POLICY)
+    verify_delegation(settings.WECOM_SCOPE_KEY, action,
+                      req.model_dump(exclude={"signature"}), req.signature, store)
+    user = get_user(session, req.token)
+    # Current scoped dataset is a service-account integration. Do not silently
+    # bypass a non-admin SQLBot account's existing native row/column policies.
+    if not user.isAdmin:
+        raise SalesAccessDenied("当前销售权限接入需使用配置的 SQLBot 管理服务账号")
+    scope = get_policy().authorize(req.datasource_id, userid=req.userid, channel='wecom')
+    return user, scope, store, policy_path
+
+
+@router.post("/mcp_wecom_scope", operation_id="mcp_wecom_scope")
+async def wecom_scope(session: SessionDep, req: WecomSalesRequest):
+    try:
+        _, scope, _, _ = wecom_authority(session, req, "scope")
+        return {"authorized": True, "scope_id": scope.fingerprint,
+                "organizations": "all" if scope.org_ids is None else list(scope.org_ids)}
+    except SalesAccessDenied:
+        return {"authorized": False, "error": "sales_access_denied"}
+
+
+async def private_chart(result):
+    """Return PNG inline to the authenticated caller, never via public /images/."""
+    import httpx
+    chart = result.get("chart") or {}
+    if chart.get("type") not in ("bar", "column", "line", "pie"):
+        return
+    image_dir = Path(settings.WECOM_SCOPE_STATE_FILE or DEFAULT_STATE).parent / "private-images"
+    image_dir.mkdir(parents=True, exist_ok=True)
+    fd, path = tempfile.mkstemp(suffix=".png", prefix="sqlbot-private-", dir=image_dir)
+    import os
+    os.close(fd)
+    try:
+        axes = []
+        spec = chart.get("axis") or {}
+        for role in ("x", "y", "series"):
+            values = spec.get(role) or []
+            if isinstance(values, dict):
+                values = [values]
+            axes.extend({"name": v.get("name"), "value": v["value"], "type": role}
+                        for v in values if isinstance(v, dict) and v.get("value"))
+        body = {"type": chart["type"], "axis": json.dumps(axes),
+                "data": json.dumps((result.get("data") or {}).get("data", []), ensure_ascii=False),
+                "path": path, "title": result.get("title")}
+        async with httpx.AsyncClient(timeout=20, trust_env=False) as client:
+            response = await client.post(settings.MCP_IMAGE_HOST, json=body)
+            response.raise_for_status()
+        file = Path(path)
+        if not 0 < file.stat().st_size <= 10 * 1024 * 1024:
+            raise ValueError("invalid_private_image_size")
+        raw = file.read_bytes()
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("invalid_private_image")
+        result["image_base64"] = base64.b64encode(raw).decode("ascii")
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
+@router.post("/mcp_wecom_question", operation_id="mcp_wecom_question")
+async def wecom_question(session: SessionDep, trans: Trans, req: WecomSalesRequest):
+    from apps.chat.models.chat_model import Chat
+    from apps.datasource.models.datasource import CoreDatasource
+    try:
+        user, scope, store, policy_path = wecom_authority(session, req, "question")
+        # Quick commands can address stored analysis records; keep the scoped
+        # entry point on the validated, fresh SQL path only.
+        if any(command in req.question.lower() for command in ("/analysis", "/predict", "/regenerate")):
+            raise SalesAccessDenied("组织权限模式暂不支持快捷分析或重新生成指令")
+        ws = await user_ws_options(session, user.id, trans)
+        if req.oid not in {str(w.id) for w in ws}:
+            raise SalesAccessDenied("无权访问指定工作空间")
+        user.oid = int(req.oid)
+        ds = session.get(CoreDatasource, scope.datasource_id)
+        if not ds or ds.oid != user.oid or ds.type.lower() != "sqlserver":
+            raise SalesAccessDenied("销售权限数据源配置无效")
+        available = get_datasource_list(session=session, user=user)
+        if not any(item.id == ds.id for item in available):
+            raise SalesAccessDenied("账号无权访问销售数据源")
+        policy = get_policy()
+        # The admin token authenticates the bridge, not the author of the question.
+        owner_id = policy.wecom_owner(scope, user.id)
+        user = account_user(session, owner_id, ds.oid)
+        candidate_id = req.chat_id
+        previous = policy.binding(candidate_id) if candidate_id is not None else None
+        if previous and previous['userid'] == scope.userid and (
+                previous['sqlbot_user'] != user.id or previous['fingerprint'] != scope.fingerprint):
+            candidate_id = None  # A rebind/revocation must start a fresh history.
+        if policy.reusable(candidate_id, user.id, scope, 'wecom'):
+            c = session.get(Chat, candidate_id)
+            if not c or c.create_by != user.id or c.oid != user.oid or c.datasource != ds.id:
+                raise SalesAccessDenied("销售会话归属无效")
+        else:
+            c = create_chat(session, user, CreateChat(origin=1, datasource=ds.id), False)
+            policy.bind(c.id, user.id, scope, 'wecom')
+        ctx = WecomSalesContext(scope, user.id, c.id, 'wecom', policy)
+        ctx.validate(ds.id)
+        question = ChatMcp(token=req.token, chat_id=c.id, question=req.question,
+                           datasource_id=ds.id, custom_model=req.custom_model)
+        question._sales_context = ctx
+        response = await question_answer_inner(session, user, question, in_chat=False,
+                                               stream=False, return_img=False)
+        result = json.loads(response.body)
+        ctx.validate(ds.id)
+        result['chat_id'] = c.id
+        if result.get("success") is not True:
+            if result.get('error') in MESSAGES and result.get('notice'):
+                return result
+            return failure_response(code='sales_query_failed')
+        if req.return_img:
+            try:
+                await private_chart(result)
+            except Exception:
+                result["image_error"] = "private_chart_unavailable"
+        ctx.validate(ds.id)
+        result["chat_id"] = c.id
+        result["scope_id"] = scope.fingerprint
+        return result
+    except SalesAccessDenied as exc:
+        return failure_response(exc)
 
 
 @router.post("/access_token", operation_id="access_token")

@@ -5,6 +5,7 @@ from apps.dashboard.api import dashboard_api
 from apps.data_training.api import data_training
 from apps.datasource.api import datasource, table_relation, recommended_problem
 from apps.mcp import mcp
+from apps.sales.api import router as sales_access_router
 from apps.system.api import login, user, aimodel, workspace, assistant, parameter, apikey, variable_api
 from apps.terminology.api import terminology
 from apps.settings.api import base
@@ -12,6 +13,7 @@ from apps.settings.api import base
 
 
 api_router = APIRouter()
+api_router.include_router(sales_access_router)
 api_router.include_router(login.router)
 api_router.include_router(user.router)
 api_router.include_router(workspace.router)

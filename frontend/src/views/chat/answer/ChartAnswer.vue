@@ -273,7 +273,7 @@ onBeforeUnmount(() => {
 })
 
 onMounted(() => {
-  if (props.message?.record?.id && props.message?.record?.finish) {
+  if (props.message?.record?.id && props.message?.record?.finish && !props.message?.record?.error) {
     getChatData(props.message.record.id)
   }
 })
@@ -284,6 +284,7 @@ defineExpose({ sendMessage, index: () => index.value, stop })
 <template>
   <BaseAnswer v-if="message" :message="message" :reasoning-name="reasoningName" :loading="_loading">
     <ChartBlock
+      v-if="!message.record?.error"
       v-model:show-label="showLabel"
       v-model:thousands-separator-list="enableThousandsSeparatorList"
       style="margin-top: 6px"

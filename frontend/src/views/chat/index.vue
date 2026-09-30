@@ -241,6 +241,7 @@
                     <ErrorInfo :error="message.record?.error" class="error-container" />
                     <template #tool>
                       <ChatTokenTime
+                        v-if="!message.record?.error"
                         :record-id="message.record?.id"
                         :duration="message.record?.duration"
                         :total-tokens="message.record?.total_tokens"
@@ -307,6 +308,7 @@
                     </template>
                     <template #footer>
                       <RecommendQuestion
+                        v-if="!message.record?.error"
                         ref="recommendQuestionRef"
                         :current-chat="currentChat"
                         :record-id="message.record?.id"

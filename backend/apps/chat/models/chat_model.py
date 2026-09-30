@@ -4,7 +4,7 @@ from typing import List, Optional, Any, Union
 
 from fastapi import Body
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
-from pydantic import BaseModel
+from pydantic import BaseModel, PrivateAttr
 from sqlalchemy import Column, Integer, Text, BigInteger, DateTime, Identity, Boolean
 from sqlalchemy import Enum as SQLAlchemyEnum
 from sqlalchemy.dialects.postgresql import JSONB
@@ -372,6 +372,8 @@ class AiModelQuestion(BaseModel):
 
 
 class ChatQuestion(AiModelQuestion):
+    # Internal server authority; never accepted from API request JSON.
+    _sales_context: Any = PrivateAttr(default=None)
     chat_id: int
     datasource_id: Optional[int] = None
     custom_model: Optional[str | int] = None

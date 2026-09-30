@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 from typing import Dict, Any
 
 import sqlbot_xpack
@@ -67,6 +68,12 @@ def shutdown_resources() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     run_migrations()
+    from apps.sales.bootstrap import initialize_sales_access
+    initialize_sales_access()
+    from apps.sales.conversations import migrate_bound_wecom_history
+    migrated_chats = migrate_bound_wecom_history()
+    if migrated_chats:
+        SQLBotLogUtil.info(f"企微会话已归属绑定成员账号：{len(migrated_chats)} 条")
     init_sqlbot_cache()
     init_dynamic_cors(app)
     init_terminology_embedding_data()
@@ -96,6 +103,15 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None
 )
+
+from apps.mcp.sales_access import SalesAccessDenied
+
+
+@app.exception_handler(SalesAccessDenied)
+async def sales_access_denied(request: Request, exc: SalesAccessDenied):
+    from apps.sales.notices import sales_notice
+    notice = sales_notice(exc)
+    return JSONResponse(status_code=403, content={'message': notice['message'], 'notice': notice})
 
 
 class McpClientIpForwardMiddleware:
@@ -227,7 +243,7 @@ mcp = FastApiMCP(
     description="SQLBot MCP Server",
     describe_all_responses=True,
     describe_full_response_schema=True,
-    include_operations=["mcp_datasource_list", "mcp_model_list", "mcp_question", "mcp_start", "mcp_assistant", "mcp_ws_list", "access_token"],
+    include_operations=["mcp_datasource_list", "mcp_model_list", "mcp_question", "mcp_start", "mcp_assistant", "mcp_ws_list", "access_token", "mcp_wecom_scope", "mcp_wecom_question"],
     headers=["Authorization", "X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "X-Client-IP"]
 )
 
@@ -257,6 +273,11 @@ app.add_exception_handler(Exception, exception_handler.global_exception_handler)
 
 mcp.setup_server()
 
+# Serve the installed package's assets independently of Vite's output folder.
+# A frontend rebuild clears dist; it must not remove the login/router script.
+app.mount(f"{settings.CONTEXT_PATH}/xpack_static",
+          StaticFiles(directory=Path(sqlbot_xpack.__file__).parent / 'static'),
+          name='xpack_static_assets')
 sqlbot_xpack.init_fastapi_app(app)
 if __name__ == "__main__":
     import uvicorn

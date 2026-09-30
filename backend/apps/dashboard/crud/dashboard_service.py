@@ -35,6 +35,12 @@ def list_resource(session: SessionDep, dashboard: QueryDashboard, current_user: 
 
 
 def load_resource(session: SessionDep, dashboard: QueryDashboard, current_user: CurrentUser):
+    from apps.sales.policy import get_policy
+    from apps.mcp.sales_access import SalesAccessDenied
+    if int(current_user.oid) == get_policy().configuration()['workspace_id']:
+        # Dashboard JSON can embed cached results without a datasource marker.
+        # Do not serve old cached canvases until per-view scope bindings exist.
+        raise SalesAccessDenied('当前销售工作空间暂不开放仪表板，请使用已授权的智能问数')
     sql = text("""
                SELECT cd.*,
                       creator.name AS create_name,

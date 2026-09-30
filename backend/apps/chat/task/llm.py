@@ -42,7 +42,7 @@ from apps.data_training.curd.data_training import get_training_template
 from apps.datasource.crud.datasource import get_table_schema, get_tables_sample_data
 from apps.datasource.crud.permission import get_row_permission_filters, is_normal_user
 from apps.datasource.embedding.ds_embedding import get_ds_embedding
-from apps.datasource.models.datasource import CoreDatasource
+from apps.datasource.models.datasource import CoreDatasource, CoreTable
 from apps.db.db import exec_sql, get_version, check_connection, get_sqlglot_dialect
 from apps.system.crud.aimodel_manage import get_ai_model_list_by_workspace
 from apps.system.crud.assistant import AssistantOutDs, AssistantOutDsFactory, get_assistant_ds
@@ -52,6 +52,10 @@ from apps.system.schemas.system_schema import AssistantOutDsSchema
 from apps.terminology.curd.terminology import expand_with_terminology
 from apps.terminology.curd.terminology import get_terminology_template
 from common.core.config import settings
+from apps.mcp.sales_gateway import ScopeStore, DEFAULT_STATE
+from apps.mcp.sales_dataset import SCHEMA as SALES_SCHEMA, TABLE as SALES_TABLE, compile_scoped_sql
+from apps.mcp.sales_access import SalesAccessDenied
+from apps.sales.notices import sales_notice, failure_response, check_question_scope
 from common.core.db import engine
 from common.core.deps import CurrentAssistant, CurrentUser
 from common.error import SingleMessageError, SQLBotDBError, ParseSQLResultError, SQLBotDBConnectionError
@@ -133,6 +137,14 @@ class LLMService:
         self.chunk_list = []
         self.current_user = current_user
         self.current_assistant = current_assistant
+        self.sales_context = chat_question._sales_context
+        if self.sales_context:
+            self.sales_context.validate(chat_question.datasource_id)
+            if (self.sales_context.chat_id != chat_question.chat_id
+                    or self.sales_context.sqlbot_user != current_user.id or current_assistant):
+                raise SalesAccessDenied("销售权限上下文无效")
+        elif ScopeStore(settings.WECOM_SCOPE_STATE_FILE or DEFAULT_STATE).get(chat_question.chat_id):
+            raise SalesAccessDenied("此企微会话只能通过已验证身份的销售权限入口继续查询")
 
         self.table_name_list = []
 
@@ -143,6 +155,16 @@ class LLMService:
         chat: Chat | None = session.get(Chat, chat_id)
         if not chat:
             raise SingleMessageError(f"Chat with id {chat_id} not found")
+        from apps.sales.guards import web_context
+        if not self.sales_context:
+            # Establish the same server-owned scope before reading any history.
+            effective_ds = chat.datasource or chat_question.datasource_id
+            scope_chat = chat.model_copy(update={'datasource': effective_ds})
+            self.sales_context = web_context(session, current_user, scope_chat,
+                allow_bind=True, assistant=current_assistant)
+            chat_question._sales_context = self.sales_context
+        if self.sales_context:
+            self.sales_context.validate(chat.datasource or chat_question.datasource_id)
         self.oid = chat.oid
 
         if self.oid and not current_assistant:
@@ -538,6 +560,22 @@ class LLMService:
         return False, result_text
 
     def choose_table_schema(self, _session: Session):
+        if self.sales_context:
+            self.sales_context.validate(self.ds.id)
+            self.chat_question.db_schema = SALES_SCHEMA
+            # Editable business notes remain useful, but cannot grant access to
+            # original tables. SQL enforcement below is independent of prompts.
+            rows = _session.query(CoreTable.custom_comment).filter(
+                CoreTable.ds_id == self.ds.id,
+                CoreTable.table_name.in_(["ND_T_OrderSplitEntry", "T_SAL_ORDER", "T_HR_EMPINFO",
+                                         "T_PUR_REQUISITION", "T_ORG_ORGANIZATIONS_L"])).all()
+            notes = list(dict.fromkeys(r[0] for r in rows if r[0]))
+            if notes:
+                self.chat_question.db_schema += ("\n以下是数据源管理中维护的业务备注，计算口径可据此更新。"
+                    "原表字段必须换成上面虚拟表的等价字段，不能执行原表SQL；备注不改变组织授权或可访问字段。"
+                    "缺少等价字段时说明暂不支持。\n" + "\n".join(notes)[:50000])
+            self.chat_question.sample_data = ""
+            return [SALES_TABLE]
         self.current_logs[OperationEnum.CHOOSE_TABLE] = start_log(session=_session,
                                                                   operate=OperationEnum.CHOOSE_TABLE,
                                                                   record_id=self.record.id,
@@ -833,6 +871,11 @@ class LLMService:
 
             if data.get('id') and data.get('id') != 0:
                 _datasource = data['id']
+                from apps.sales.guards import deny_raw_sales
+                if not self.sales_context:
+                    # Automatic selection has already started an unbound chat.
+                    # Require an explicitly selected sales source and fresh chat.
+                    deny_raw_sales(_datasource)
                 _chat = _session.get(Chat, self.record.chat_id)
                 _chat.datasource = _datasource
                 if self.current_assistant and self.current_assistant.type in dynamic_ds_types:
@@ -1312,12 +1355,22 @@ class LLMService:
         Returns:
             Query results
         """
+        from apps.sales.guards import deny_raw_sales
+        if self.sales_context:
+            self.sales_context.validate(self.ds.id)
+        else:
+            deny_raw_sales(self.ds.id)
         SQLBotLogUtil.info(f"Executing SQL on ds_id {self.ds.id}: {sql}")
         try:
-            return exec_sql(ds=self.ds, sql=sql, origin_column=False)
+            result = exec_sql(ds=self.ds, sql=sql, origin_column=False, sales_context=self.sales_context)
+            if self.sales_context:
+                self.sales_context.validate(self.ds.id)
+            return result
         except Exception as e:
             if isinstance(e, ParseSQLResultError):
                 raise e
+            elif isinstance(e, SalesAccessDenied):
+                raise
             else:
                 err = traceback.format_exc(limit=1, chain=True)
                 raise SQLBotDBError(err)
@@ -1334,6 +1387,12 @@ class LLMService:
             while True:
                 chunk = self.pop_chunk()
                 if chunk is not None:
+                    try:
+                        if self.sales_context:
+                            self.sales_context.validate(self.ds.id)
+                    except SalesAccessDenied as exc:
+                        yield self.sales_scope_error(chunk, exc)
+                        return
                     yield chunk
                 else:
                     break
@@ -1341,7 +1400,19 @@ class LLMService:
             chunk = self.pop_chunk()
             if chunk is None:
                 break
+            try:
+                if self.sales_context:
+                    self.sales_context.validate(self.ds.id)
+            except SalesAccessDenied as exc:
+                yield self.sales_scope_error(chunk, exc)
+                return
             yield chunk
+
+    @staticmethod
+    def sales_scope_error(chunk, exc):
+        if isinstance(chunk, str):
+            return 'data:' + orjson.dumps({'type': 'error', 'content': orjson.dumps(sales_notice(exc)).decode()}).decode() + '\n\n'
+        return failure_response(exc)
 
     def run_task_async(self, in_chat: bool = True, stream: bool = True,
                        finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True):
@@ -1356,10 +1427,14 @@ class LLMService:
 
     def run_task(self, in_chat: bool = True, stream: bool = True,
                  finish_step: ChatFinishStep = ChatFinishStep.GENERATE_CHART, return_img: bool = True):
+        if self.sales_context:
+            return_img = False  # Scoped images must never enter the public image directory.
         json_result: Dict[str, Any] = {'success': True}
         _session = None
         try:
             _session = session_maker()
+            if self.sales_context:
+                check_question_scope(self.chat_question.question, self.sales_context.scope)
             if self.ds:
                 oid = self.ds.oid if isinstance(self.ds, CoreDatasource) else 1
                 ds_id = self.ds.id if isinstance(self.ds, CoreDatasource) else None
@@ -1380,11 +1455,10 @@ class LLMService:
                         save_extracted_keywords(_session, self.record.id,
                                                 expanded_keywords=expanded, extracted_keywords=kw_result)
 
-                self.filter_terminology_template(_session, oid, ds_id)
-
-                self.filter_training_template(_session, oid, ds_id)
-
-                self.filter_custom_prompts(_session, CustomPromptTypeEnum.GENERATE_SQL, oid, ds_id)
+                if not self.sales_context:
+                    self.filter_terminology_template(_session, oid, ds_id)
+                    self.filter_training_template(_session, oid, ds_id)
+                    self.filter_custom_prompts(_session, CustomPromptTypeEnum.GENERATE_SQL, oid, ds_id)
 
                 self.init_messages(_session)
 
@@ -1482,8 +1556,8 @@ class LLMService:
                     f"Allowed tables: {', '.join(allowed_tables)}"
                 )
 
-            if ((not self.current_assistant or is_page_embedded) and is_normal_user(
-                    self.current_user)) or use_dynamic_ds:
+            if not self.sales_context and (((not self.current_assistant or is_page_embedded) and is_normal_user(
+                    self.current_user)) or use_dynamic_ds):
                 sql_result = None
 
                 if use_dynamic_ds:
@@ -1579,7 +1653,7 @@ class LLMService:
                 return
 
             # generate chart
-            used_tables_schema, used_tables = self.out_ds_instance.get_db_schema(
+            used_tables_schema, used_tables = (SALES_SCHEMA, [SALES_TABLE]) if self.sales_context else self.out_ds_instance.get_db_schema(
                 self.ds.id, self.chat_question.question, embedding=False,
                 table_list=tables) if self.out_ds_instance else get_table_schema(
                 session=_session,
@@ -1636,7 +1710,7 @@ class LLMService:
                                                                                       record_id=self.record.id,
                                                                                       local_operation=True)
                         image_url, error = request_picture(self.record.chat_id, self.record.id, chart,
-                                                           format_json_data(result))
+                                                           format_json_data(result), title=json_result.get('title'))
                         SQLBotLogUtil.info(image_url)
                         if stream:
                             yield f'![{chart.get("type")}]({image_url})'
@@ -1661,7 +1735,13 @@ class LLMService:
         except Exception as e:
             traceback.print_exc()
             error_msg: str
-            if isinstance(e, SingleMessageError):
+            if isinstance(e, SalesAccessDenied):
+                error_msg = orjson.dumps(sales_notice(e)).decode()
+                json_result.update(failure_response(e))
+            elif self.sales_context and not isinstance(e, SingleMessageError):
+                error_msg = orjson.dumps(sales_notice(code='sales_query_failed')).decode()
+                json_result.update(failure_response(code='sales_query_failed'))
+            elif isinstance(e, SingleMessageError):
                 error_msg = str(e)
             elif isinstance(e, SQLBotDBConnectionError):
                 error_msg = orjson.dumps(
@@ -1904,7 +1984,7 @@ def execute_sql_with_db(db: SQLDatabase, sql: str) -> str:
         raise RuntimeError(error_msg)
 
 
-def request_picture(chat_id: int, record_id: int, chart: dict, data: dict):
+def request_picture(chat_id: int, record_id: int, chart: dict, data: dict, title: str = None):
     file_name = f'c_{chat_id}_r_{record_id}'
 
     columns = chart.get('columns') if chart.get('columns') else []
@@ -1951,6 +2031,7 @@ def request_picture(chat_id: int, record_id: int, chart: dict, data: dict):
     request_obj = {
         "path": os.path.join(settings.MCP_IMAGE_PATH, file_name),
         "type": chart.get('type'),
+        "title": title or chart.get('title') or '',
         "data": orjson.dumps(data.get('data') if data.get('data') else []).decode(),
         "axis": orjson.dumps(axis).decode(),
     }

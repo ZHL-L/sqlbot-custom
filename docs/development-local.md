@@ -63,6 +63,21 @@ powershell -ExecutionPolicy Bypass -File .\start-local.ps1
 
 运行日志位于仓库根目录的 `logs` 文件夹。该文件夹不会提交到 Git。
 
+这些服务由启动脚本放到后台运行，关闭启动终端不会停止服务。停止前端、后端、MCP 和图表服务：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\stop-local.ps1
+```
+
+连同本地 PostgreSQL 一起正常停止：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\stop-local.ps1 -StopPostgres
+```
+
+添加 `-WhatIf` 可先查看将停止的进程，不实际停止。脚本先检查监听端口及对应启动命令，遇到不匹配的进程会拒绝操作。
+企微接入进程在另一个终端前台运行，需要在那个终端按 `Ctrl+C` 停止。
+
 ## 4. 本机配置
 
 本机数据库密码、密钥和路径保存在根目录 `.env`。该文件不会提交到 Git。部署服务器时应单独创建生产环境 `.env`，不要复制个人开发密钥。
@@ -74,3 +89,7 @@ $env:SQLBOT_PYTHON = 'D:\minaconda\envs\sqlbot1\python.exe'
 $env:SQLBOT_NODE = 'D:\path\to\node.exe'
 $env:SQLBOT_PG_HOME = 'D:\pgsql'
 ```
+
+## 5. 企业微信机器人入口
+
+网页端和 MCP 验收后，可以单独启动企微长连接接入进程。配置、启动和测试步骤见 [企业微信机器人本地接入](wecom-local.md)。

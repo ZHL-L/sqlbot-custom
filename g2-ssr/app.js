@@ -7,6 +7,7 @@ const { getPieOptions } = require('./charts/pie.js');
 const { getLineOptions } = require('./charts/line.js');
 const { getColumnOptions } = require('./charts/column.js');
 const { getBarOptions } = require('./charts/bar.js');
+const { readableCategoryOptions } = require('./charts/readable.js');
 
 http.createServer((req, res) => {
     res.statusCode = 200,
@@ -50,12 +51,15 @@ function getOptions(type, axis, data) {
 
 // 创建 Chart 和配置
 async function GenerateCharts(obj) {
-    const options = getOptions(obj.type, JSON.parse(obj.axis), JSON.parse(obj.data));
+    const axis = JSON.parse(obj.axis);
+    const data = JSON.parse(obj.data);
+    const options = readableCategoryOptions(getOptions(obj.type, axis, data), obj.type, axis, data, obj.title);
     const chart = await createChart(options);
-    // 导出
-    chart.exportToFile(obj.path || 'chart');
-    // -> chart.png
-    chart.toBuffer();
+    try {
+        chart.exportToFile(obj.path || 'chart');
+    } finally {
+        chart.destroy();
+    }
 }
 
 // -> get buffer

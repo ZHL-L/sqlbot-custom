@@ -776,7 +776,21 @@ def is_numeric_type_code(type_code, dialect_name: str) -> bool:
     return False
 
 
-def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=False):
+def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=False, *, sales_context=None):
+    from apps.sales.guards import deny_raw_sales
+    if sales_context:
+        from apps.mcp.sales_dataset import compile_scoped_sql
+        sales_context.validate(ds.id)
+        sql = compile_scoped_sql(sql, sales_context.scope)
+    else:
+        deny_raw_sales(ds.id)
+    result = _exec_sql_impl(ds, sql, origin_column)
+    if sales_context:
+        sales_context.validate(ds.id)
+    return result
+
+
+def _exec_sql_impl(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=False):
     while sql.endswith(';'):
         sql = sql[:-1]
     # check execute sql only contain read operations
