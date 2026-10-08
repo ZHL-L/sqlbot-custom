@@ -1,0 +1,91 @@
+name: sqlbot-custom
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    env_file:
+      - path: ./config/postgres.env
+        format: raw
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    logging: *logging
+
+  sqlbot:
+    image: sqlbot-custom:${RELEASE_TAG:?Set RELEASE_TAG in deploy/server/.env}
+    build:
+      context: ../..
+      dockerfile: deploy/server/Dockerfile
+      args:
+        SOURCE_REVISION: ${SOURCE_REVISION:-working-tree}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 90s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: ./config/postgres.env
+        format: raw
+      - path: ./config/sqlbot.env
+        format: raw
+    environment:
+      POSTGRES_SERVER: postgres
+      POSTGRES_PORT: "5432"
+      SQLBOT_DB_URL: ""
+      CACHE_TYPE: memory
+      LOG_FORMAT: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
+      MCP_IMAGE_HOST: http://127.0.0.1:3000
+      WECOM_SCOPE_STATE_FILE: /opt/sqlbot/data/wecom/server-scope.sqlite3
+    ports:
+      - "${WEB_BIND_IP:-127.0.0.1}:${WEB_PORT:-8000}:8000"
+    volumes:
+      - ./runtime/data:/opt/sqlbot/data
+      - ./runtime/images:/opt/sqlbot/images
+      - ./runtime/logs/sqlbot:/opt/sqlbot/app/logs
+    healthcheck:
+      test: [CMD, python, /opt/sqlbot/deploy/healthcheck.py]
+      interval: 20s
+      timeout: 20s
+      start_period: 180s
+      retries: 6
+    logging: *logging
+
+  wecom:
+    profiles: [bot]
+    image: sqlbot-wecom:${RELEASE_TAG:?Set RELEASE_TAG}
+    build:
+      context: ../..
+      dockerfile: deploy/server/Dockerfile.wecom
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    # The existing client intentionally accepts HTTP only on localhost.
+    # Share SQLBot's network namespace instead of weakening that check.
+    network_mode: service:sqlbot
+    depends_on:
+      sqlbot:
+        condition: service_healthy
+        restart: true
+    env_file:
+      - path: ./config/wecom.env
+        format: raw
+    environment:
+      SQLBOT_MCP_URL: http://127.0.0.1:8001/mcp
+      WECOM_STATE_PATH: /workspace/data/wecom/state.sqlite3
+      WECOM_SALES_ACCESS: "true"
+    volumes:
+      - ./runtime/bot:/workspace/data/wecom
+      - ./runtime/logs/wecom:/workspace/logs
+    logging: *logging
+volumes:
+  postgres-data:

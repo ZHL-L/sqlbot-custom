@@ -1,0 +1,8 @@
+FROM python:3.11-slim-bookworm
+WORKDIR /workspace
+ENV PYTHONUNBUFFERED=1 TZ=Asia/Shanghai
+COPY integrations/wecom/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+COPY integrations/ /workspace/integrations/
+RUN mkdir -p /workspace/data/wecom /workspace/logs
+ENTRYPOINT ["python", "-X", "utf8", "-m", "integrations.wecom"]

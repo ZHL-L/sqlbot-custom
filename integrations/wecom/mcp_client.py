@@ -94,10 +94,11 @@ class SQLBot:
             if isinstance(result, dict) and result.get('success') is not True:
                 code = result.get('error')
                 if code in ('sales_access_denied', 'sales_scope_changed', 'sales_org_denied',
+                            'sales_employee_denied', 'sales_employee_ambiguous',
                             'sales_query_unsupported', 'sales_query_failed'):
                     if result.get('chat_id'):
                         on_chat(int(result['chat_id']))
-                    error = SalesQueryNotice if code in ('sales_query_unsupported', 'sales_query_failed') else SalesPermissionDenied
+                    error = SalesQueryNotice if code in ('sales_query_unsupported', 'sales_query_failed', 'sales_employee_ambiguous') else SalesPermissionDenied
                     raise error(code, result.get('notice'))
             if not isinstance(result, dict) or result.get("success") is not True or not result.get("chat_id"):
                 raise MCPFailure("scoped_query_failed")

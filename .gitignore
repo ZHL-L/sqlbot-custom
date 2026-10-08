@@ -203,3 +203,6 @@ sqlbot-xpack
 /.env.*
 !/.env.example
 !/.env.wecom.example
+/deploy/server/config/
+/deploy/server/backups/
+/deploy/server/runtime/

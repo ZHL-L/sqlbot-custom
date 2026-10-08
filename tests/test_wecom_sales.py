@@ -70,6 +70,16 @@ class ScopedBridgeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ScopedClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_employee_notices_are_forwarded_without_generic_failure(self):
+        cfg=replace(config(Path('unused')),sales_access=True,scope_key='k'*64)
+        client=SQLBot(cfg)
+        for code, error in [('sales_employee_denied', SalesPermissionDenied), ('sales_employee_ambiguous', SalesQueryNotice)]:
+            client._scoped_question=AsyncMock(return_value={'success':False,'error':code,
+                'chat_id':43,'notice':{'type':'sales-notice','title':'业务员查询提示','message':'请核对业务员姓名及组织授权。'}})
+            with self.assertRaises(error) as caught:
+                await client.question('tanya今年的业绩', None, lambda _:None, userid='alice')
+            self.assertIn('请核对业务员姓名', caught.exception.text)
+
     async def test_structured_query_notice_crosses_mcp_without_generic_failure(self):
         cfg=replace(config(Path('unused')),sales_access=True,scope_key='k'*64)
         client=SQLBot(cfg)

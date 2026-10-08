@@ -780,8 +780,12 @@ def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=
     from apps.sales.guards import deny_raw_sales
     if sales_context:
         from apps.mcp.sales_dataset import compile_scoped_sql
+        from apps.sales.employees import check_employee_sql
         sales_context.validate(ds.id)
-        sql = compile_scoped_sql(sql, sales_context.scope)
+        scoped_sql = compile_scoped_sql(sql, sales_context.scope)
+        check_employee_sql(sql, sales_context.scope, ds)
+        sales_context.validate(ds.id)
+        sql = scoped_sql
     else:
         deny_raw_sales(ds.id)
     result = _exec_sql_impl(ds, sql, origin_column)

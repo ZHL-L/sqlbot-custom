@@ -2,6 +2,10 @@
 .github
 .idea
 .vscode
+.tools
+deploy/server/config
+deploy/server/backups
+deploy/server/runtime
 
 .env
 .env.*

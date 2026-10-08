@@ -56,6 +56,7 @@ from apps.mcp.sales_gateway import ScopeStore, DEFAULT_STATE
 from apps.mcp.sales_dataset import SCHEMA as SALES_SCHEMA, TABLE as SALES_TABLE, compile_scoped_sql
 from apps.mcp.sales_access import SalesAccessDenied
 from apps.sales.notices import sales_notice, failure_response, check_question_scope
+from apps.sales.employees import check_employee_question
 from common.core.db import engine
 from common.core.deps import CurrentAssistant, CurrentUser
 from common.error import SingleMessageError, SQLBotDBError, ParseSQLResultError, SQLBotDBConnectionError
@@ -1435,6 +1436,7 @@ class LLMService:
             _session = session_maker()
             if self.sales_context:
                 check_question_scope(self.chat_question.question, self.sales_context.scope)
+                check_employee_question(self.chat_question.question, self.sales_context.scope, self.ds)
             if self.ds:
                 oid = self.ds.oid if isinstance(self.ds, CoreDatasource) else 1
                 ds_id = self.ds.id if isinstance(self.ds, CoreDatasource) else None

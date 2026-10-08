@@ -252,5 +252,28 @@ class UnifiedWebTests(unittest.TestCase):
         with patch('apps.chat.task.llm.exec_sql', side_effect=SalesQueryRejected('internal')):
             with self.assertRaises(SalesQueryRejected): service.execute_sql('SELECT 1')
 
+    def test_employee_denial_precedes_generation_in_web_and_mcp(self):
+        from apps.chat.task.llm import LLMService
+        rows = [dict(employee_id=1, employee_name='Tanya Chen', org_id=100156)]
+        for web in (False, True):
+            service = LLMService.__new__(LLMService)
+            service.sales_context = self.context()
+            service.ds = SimpleNamespace(id=1)
+            service.chat_question = SimpleNamespace(question='tanya今年的业绩')
+            service.finish, service.save_error = Mock(), Mock()
+            with patch('apps.chat.task.llm.session_maker'), patch('apps.sales.employees.load_directory', return_value=rows):
+                result = list(service.run_task(in_chat=web, stream=web))
+            self.assertIn('sales_employee_denied', str(result))
+            self.assertNotIn('image_base64', str(result))
+            self.assertIn('sales_employee_denied', service.save_error.call_args.kwargs['message'])
+
+    def test_employee_denial_blocks_zero_filled_sql_at_shared_execution_boundary(self):
+        rows = [dict(employee_id=1, employee_name='Tanya Chen', org_id=100156)]
+        with patch('apps.sales.employees.load_directory', return_value=rows), patch('apps.db.db._exec_sql_impl') as execute:
+            with self.assertRaises(SalesAccessDenied) as caught:
+                exec_sql(SimpleNamespace(id=1), "SELECT COALESCE(SUM(split_amount),0) FROM wecom_sales_split WHERE employee_name='Tanya Chen'", sales_context=self.context())
+            self.assertEqual(caught.exception.code, 'sales_employee_denied')
+            execute.assert_not_called()
+
 
 if __name__ == '__main__': unittest.main()
