@@ -95,6 +95,56 @@ class UnifiedWebTests(unittest.TestCase):
         for p in reversed(self.patches): p.stop()
         self.engine.dispose()
 
+    def test_fresh_install_setup_and_authorization(self):
+        from sqlalchemy import delete
+        from apps.sales.tables import members
+        from apps.sales.bootstrap import initialize_sales_access
+        with self.engine.begin() as db:
+            db.execute(delete(config))
+            db.execute(delete(members))
+        with patch('apps.sales.bootstrap.DEFAULT_POLICY', Path('missing-test-policy.json')), \
+             patch('common.core.config.settings.WECOM_SALES_ACCESS_FILE', ''):
+            initialize_sales_access()
+        self.assertIsNone(self.policy.configuration(required=False))
+        self.assertEqual(migrate_bound_wecom_history(self.policy), [])
+        with self.assertRaises(SalesAccessDenied):
+            self.policy.protects(1)
+        self.assertEqual(self.client.post('/sales-access/initialize', json={'datasource_id': 1}).status_code, 403)
+        self.user.id = 1
+        self.assertIsNone(self.client.get('/sales-access').json()['config'])
+        self.assertEqual(self.client.post('/sales-access/initialize', json={'datasource_id': 1}).status_code, 422)
+        self.preview_fixture()
+        self.assertEqual(self.client.get('/sales-access').json()['datasources'], [{'id': '1', 'name': 'Sales'}])
+        self.assertEqual(self.client.post('/sales-access/initialize', json={'datasource_id': 1}).status_code, 200)
+        self.assertEqual(self.policy.list_members(), [])
+        with self.assertRaises(SalesAccessDenied):
+            self.policy.authorize(1, web_user_id=21, channel='web')
+        self.policy.save('alice', self.values, 0, 1)
+        self.assertEqual(self.policy.authorize(1, web_user_id=21, channel='web').datasource_id, 1)
+        self.assertEqual(self.client.post('/sales-access/initialize', json={'datasource_id': 1}).status_code, 409)
+
+    def test_first_setup_rejects_other_workspace_and_wrong_engine(self):
+        from sqlalchemy import delete
+        with self.engine.begin() as db:
+            db.execute(delete(config))
+        self.preview_fixture()
+        self.user.id = 1
+        for values in ({'oid': 2}, {'oid': 1, 'type': 'mysql'}):
+            with self.engine.begin() as db:
+                db.execute(update(CoreDatasource).values(**values))
+            self.assertEqual(self.client.post('/sales-access/initialize', json={'datasource_id': 1}).status_code, 422)
+        self.assertIsNone(self.policy.configuration(required=False))
+
+    def test_legacy_file_without_datasource_does_not_block_startup(self):
+        from sqlalchemy import delete
+        from apps.sales.bootstrap import initialize_sales_access
+        with self.engine.begin() as db:
+            db.execute(delete(config))
+        with patch('apps.sales.bootstrap.Path.exists', return_value=True), \
+             patch('apps.sales.bootstrap.SalesAccessPolicy.load', return_value=SimpleNamespace(datasource_id=999)):
+            initialize_sales_access()
+        self.assertIsNone(self.policy.configuration(required=False))
+
     def test_sales_model_uses_current_web_schema_on_each_question(self):
         from apps.chat.task.llm import LLMService
         service = LLMService.__new__(LLMService)

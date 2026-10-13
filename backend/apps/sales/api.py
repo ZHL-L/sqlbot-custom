@@ -1,12 +1,13 @@
 from typing import Literal
 from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
-from sqlalchemy import select, or_
+from sqlalchemy import select, or_, insert, text, func
 from apps.system.models.user import UserModel
 from apps.system.models.system_model import UserWsModel
 from common.core.deps import CurrentUser, CurrentAssistant, SessionDep
 from .policy import get_policy, PolicyConflict
-from .tables import ORGANIZATIONS, audit
+from .tables import ORGANIZATIONS, audit, config
+from apps.datasource.models.datasource import CoreDatasource
 
 
 async def administrator(request: Request, user: CurrentUser, assistant: CurrentAssistant):
@@ -30,9 +31,14 @@ class MemberUpdate(BaseModel):
 
 
 @router.get('')
-def overview(session: SessionDep):
+def overview(session: SessionDep, user: CurrentUser):
     policy = get_policy()
-    cfg = policy.configuration()
+    cfg = policy.configuration(required=False)
+    if not cfg:
+        sources = session.execute(select(CoreDatasource.id, CoreDatasource.name)
+            .where(CoreDatasource.oid == user.oid, func.lower(CoreDatasource.type) == 'sqlserver')).mappings()
+        return dict(config=None, members=[], accounts=[], organizations=[],
+                    datasources=[dict(id=str(r['id']), name=r['name']) for r in sources])
     accounts = session.execute(select(UserModel.id, UserModel.account, UserModel.name, UserModel.status)
         .outerjoin(UserWsModel, UserWsModel.uid == UserModel.id)
         .where(or_(UserWsModel.oid == cfg['workspace_id'], UserModel.id == 1))
@@ -44,6 +50,27 @@ def overview(session: SessionDep):
             entry['web_user_id'] = str(entry['web_user_id'])
     return dict(config=cfg, members=entries, accounts=users,
                 organizations=[dict(id=i, name=n) for i, n in ORGANIZATIONS])
+
+
+class InitializeRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    datasource_id: int = Field(gt=0)
+
+
+@router.post('/initialize')
+def initialize(user: CurrentUser, body: InitializeRequest):
+    # Serialize with startup migration; never replace an existing policy or grant access.
+    with get_policy().engine.begin() as db:
+        if db.dialect.name == 'postgresql':
+            db.execute(text('SELECT pg_advisory_xact_lock(730930)'))
+        if db.execute(select(config.c.id)).first():
+            raise HTTPException(409, '销售数据源已配置，请刷新页面')
+        ds = db.execute(select(CoreDatasource.oid, CoreDatasource.type).where(
+            CoreDatasource.id == body.datasource_id)).first()
+        if not ds or ds.oid != user.oid or ds.type.lower() != 'sqlserver':
+            raise HTTPException(422, '请选择当前工作空间中的金蝶 SQL Server 数据源')
+        db.execute(insert(config).values(id=1, datasource_id=body.datasource_id, workspace_id=ds.oid))
+    return {'initialized': True}
 
 
 @router.put('')

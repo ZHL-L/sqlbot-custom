@@ -42,7 +42,9 @@ def migrate_bound_wecom_history(policy=None):
     from apps.system.models.user import UserModel
     from apps.system.models.system_model import UserWsModel
     policy = policy or get_policy()
-    cfg = policy.configuration()
+    cfg = policy.configuration(required=False)
+    if not cfg:
+        return []
     moved = []
     with policy.engine.begin() as db:
         entries = db.execute(select(members).where(members.c.web_user_id.is_not(None))

@@ -21,6 +21,9 @@ const organizations = ref<Organization[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
+const initialized = ref(false)
+const datasources = ref<{ id: string; name: string }[]>([])
+const datasourceId = ref('')
 const keyword = ref('')
 const visible = ref(false)
 const auditVisible = ref(false)
@@ -47,11 +50,23 @@ async function load() {
   error.value = ''
   try {
     const data: any = await request.get('/sales-access')
+    initialized.value = !!data.config
+    datasources.value = data.datasources || []
     members.value = data.members
     accounts.value = data.accounts
     organizations.value = data.organizations
   } catch (e) { error.value = messageOf(e) }
   finally { loading.value = false }
+}
+async function initialize() {
+  if (!datasourceId.value) { ElMessage.warning('请先选择金蝶数据源'); return }
+  saving.value = true
+  try {
+    await request.post('/sales-access/initialize', { datasource_id: datasourceId.value })
+    await load()
+    ElMessage.success('销售数据源已配置，请继续添加成员授权')
+  } catch (e) { ElMessage.error(String(messageOf(e))) }
+  finally { saving.value = false }
 }
 function edit(member?: Member) {
   Object.assign(form, member ? { ...member } : empty())
@@ -88,10 +103,17 @@ onMounted(load)
       <div class="actions">
         <el-button @click="showAudit">修改记录</el-button>
         <el-button @click="load">刷新</el-button>
-        <el-button type="primary" @click="edit()">添加成员</el-button>
+        <el-button type="primary" :disabled="!initialized" @click="edit()">添加成员</el-button>
       </div>
     </header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+    <div v-if="!initialized && !error" class="toolbar">
+      <p>首次配置：请先在数据源页面创建金蝶 SQL Server 数据源，再点击刷新并选择。配置及成员授权完成前，问数暂不可用。</p>
+      <el-select v-model="datasourceId" placeholder="选择当前工作空间的金蝶数据源">
+        <el-option v-for="ds in datasources" :key="ds.id" :label="ds.name" :value="ds.id" />
+      </el-select>
+      <el-button type="primary" :loading="saving" :disabled="!datasourceId" @click="initialize">确认销售数据源</el-button>
+    </div>
     <el-alert title="修改后无需重启。组织或入口权限变更后，旧会话停止开放，请成员新建对话。管理员也需明确配置查询权限。"
       type="info" :closable="false" show-icon />
     <div class="toolbar"><el-input v-model="keyword" placeholder="搜索成员、userid 或网页账号" clearable /></div>

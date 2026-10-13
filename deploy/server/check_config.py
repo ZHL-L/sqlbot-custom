@@ -28,9 +28,9 @@ def read_env(path):
     return result
 
 
-def check(root=ROOT):
+def check(root=ROOT, *, with_bot=False):
     configs = {}
-    for name in ('postgres', 'sqlbot', 'wecom'):
+    for name in (('postgres', 'sqlbot', 'wecom') if with_bot else ('postgres', 'sqlbot')):
         path = root / 'config' / f'{name}.env'
         values = read_env(path)
         required = read_env(root / f'{name}.env.example')
@@ -38,21 +38,23 @@ def check(root=ROOT):
             if not values.get(key) or 'REPLACE_WITH' in values[key]:
                 raise ValueError(f'{path.name}: fill {key}')
         configs[name] = values
-    app, bot = configs['sqlbot'], configs['wecom']
+    app = configs['sqlbot']
     if len(app['SECRET_KEY']) < 32 or len(app['WECOM_SCOPE_KEY']) < 32:
         raise ValueError('Signing keys must have at least 32 characters')
-    if app['WECOM_SCOPE_KEY'] != bot['WECOM_SCOPE_KEY']:
-        raise ValueError('WECOM_SCOPE_KEY differs between app and bot')
-    for key in ('SQLBOT_MCP_WORKSPACE_ID', 'SQLBOT_MCP_DATASOURCE_ID', 'SQLBOT_MCP_MODEL_ID'):
-        if int(bot[key]) <= 0:
-            raise ValueError(f'Invalid {key}')
+    if with_bot:
+        bot = configs['wecom']
+        if app['WECOM_SCOPE_KEY'] != bot['WECOM_SCOPE_KEY']:
+            raise ValueError('WECOM_SCOPE_KEY differs between app and bot')
+        for key in ('SQLBOT_MCP_WORKSPACE_ID', 'SQLBOT_MCP_DATASOURCE_ID', 'SQLBOT_MCP_MODEL_ID'):
+            if int(bot[key]) <= 0:
+                raise ValueError(f'Invalid {key}')
     read_env(root / '.env')
     print('Configuration fields checked; no connections made and no credentials displayed.')
 
 
 if __name__ == '__main__':
     try:
-        check()
+        check(with_bot='--with-bot' in sys.argv[1:])
     except (ValueError, FileNotFoundError) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)

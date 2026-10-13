@@ -11,15 +11,18 @@ def initialize_sales_access():
     from common.core.config import settings
     from apps.datasource.models.datasource import CoreDatasource
     with engine.begin() as db:
-        db.execute(text('SELECT pg_advisory_xact_lock(730930)'))
+        if db.dialect.name == 'postgresql':
+            db.execute(text('SELECT pg_advisory_xact_lock(730930)'))
         if db.execute(select(config.c.id)).first():
             return
         path = Path(settings.WECOM_SALES_ACCESS_FILE or DEFAULT_POLICY)
+        if not path.exists():
+            return
         legacy = SalesAccessPolicy.load(path)
         ds = db.execute(select(CoreDatasource.oid, CoreDatasource.type)
                         .where(CoreDatasource.id == legacy.datasource_id)).first()
         if not ds or ds.type.lower() != 'sqlserver':
-            raise SalesAccessDenied('销售权限初始化的数据源无效')
+            return
         db.execute(insert(config).values(id=1, datasource_id=legacy.datasource_id, workspace_id=ds.oid))
         for userid, orgs in legacy._users.items():
             db.execute(insert(members).values(userid=userid, name=userid, web_user_id=None,

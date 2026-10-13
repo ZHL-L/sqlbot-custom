@@ -19,12 +19,12 @@ class SalesPolicy:
     def __init__(self, engine):
         self.engine = engine
 
-    def configuration(self):
+    def configuration(self, *, required=True):
         with self.engine.connect() as db:
             row = db.execute(select(config).where(config.c.id == 1)).mappings().first()
-        if not row:
+        if not row and required:
             raise SalesAccessDenied('销售权限尚未初始化，请联系管理员')
-        return dict(row)
+        return dict(row) if row else None
 
     def protects(self, datasource_id):
         return datasource_id is not None and int(datasource_id) == self.configuration()['datasource_id']

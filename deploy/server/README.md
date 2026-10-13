@@ -1,9 +1,9 @@
-# SQLBot 二开版：单服务器首次迁移
+# SQLBot 二开版：单服务器部署
 
 首版发布范围和验证记录见 [首版服务器试运行](../../docs/server-trial-v1.md)。
 
 状态：部署准备文件，尚未在 Linux Docker 中构建或启动验收。不能将静态检查通过视为部署成功。
-本地 Windows 启动方式不变。本目录用于迁移当前已有数据的实例，不是空白数据库初始化向导。
+支持全新安装和已有实例迁移。本地 Windows 启动方式不变。全新安装无需迁移本地数据库，按下面的首次安装流程配置。
 
 ## 结构与前提
 
@@ -46,21 +46,40 @@ cp -n wecom.env.example config/wecom.env
 ```
 
 - `postgres.env`：新服务器数据库用户名、库名和新随机密码；不需要与 Windows PostgreSQL 密码一致。初始化后不要只改密码文件，已创建数据库的密码不会自动改变。
-- `sqlbot.env`：从本机 `.env` 单独安全转移 SECRET_KEY 和 WECOM_SCOPE_KEY；设置实际网页地址及 CORS。迁移现有模型、数据源配置后仍须实测能否解密并访问。
+- `sqlbot.env`：全新安装生成并保存两个独立的至少 32 字符随机密钥（SECRET_KEY、WECOM_SCOPE_KEY）；迁移才从本机 `.env` 安全转移原值；设置实际网页地址及 CORS。迁移现有模型、数据源配置后仍须实测能否解密并访问。
 - `wecom.env`：从 `.env.wecom` 转移机器人、自建应用凭证、SQLBot 服务账号密码及工作空间/数据源/模型 ID。WECOM_SCOPE_KEY 必须和后端相同。不要把示例 ID 当作实际 ID。
 - `.env`：设置唯一 RELEASE_TAG，如 `trial-20261013-1`，SOURCE_REVISION 填 `git rev-parse HEAD` 的完整输出；同一个发布标签不要覆盖成另一版镜像。
-- 不将整个本地 `.env` 直接复制到服务器：Windows 路径、localhost 数据库地址、开发端口不适用。原环境和新环境使用相同业务权限数据库；不要重新导入过期 JSON 授权名单。
+- 不将整个本地 `.env` 直接复制到服务器：Windows 路径、localhost 数据库地址、开发端口不适用。全新安装在网页重新配置授权；迁移沿用恢复的授权记录。不要重新导入过期 JSON 授权名单。
 - 企微自建应用若配置了可信 IP，核对服务器出口 IP。不要在日志或聊天中发送 Secret。
 
 ```bash
 python3 check_config.py
 docker compose config --quiet
-docker compose --profile bot build
+docker compose build sqlbot
 ```
 
 首版默认仅构建现代浏览器前端，减少小内存服务器构建负担；已在本地通过同配置构建。若确需旧浏览器兼容包，构建时追加 `--build-arg SQLBOT_MODERN_BUILD=0`，需额外验证兼容性与内存。
 
 构建目前沿用上游两种基础镜像的 latest 标签，后端也尚无已提交的 uv.lock。首个试运行镜像需要实际验收后固定：记录 `docker image inspect` 的 ID/RepoDigests，把生成的 `/opt/sqlbot/app/uv.lock` 导出保存，后续再固定基础镜像 digest 和后端锁文件。不能保证在不同日期重新构建会得到完全相同的依赖。
+
+## 全新安装（推荐用于独立测试）
+
+完成上面的配置和构建后，直接启动，不需要本地备份：
+
+```bash
+docker compose up -d --wait postgres sqlbot
+docker compose logs --tail=100 sqlbot
+```
+
+首次启动自动创建 SQLBot 自身的数据库表和默认管理员。登录 admin 后修改密码，在网页完成：
+
+1. 配置模型和金蝶 SQL Server 数据源，同步业务表，填写/导入备注、表关联及需要的术语、SQL 示例。
+2. 打开“销售组织权限”，选择当前工作空间的金蝶数据源并确认，再添加成员、绑定网页账号和授权机构。初始化不自动授予任何成员权限，admin 问数也需配置成员授权。
+3. 新建对话进行验证。配置保存后生效，无需重启；未完成销售权限初始化时查询拒绝执行，管理员仍可管理数据源和备注。
+
+仅测试网页时不需要真实企微凭据，也不启动机器人；`check_config.py` 默认只检查 PostgreSQL 和网页配置。需要企微时，填写 `config/wecom.env`（数据源、模型、空间 ID 使用新实例实际值），执行 `python3 check_config.py --with-bot`，再执行 `docker compose --profile bot build wecom` 并按第 5 节启动。两个服务的 WECOM_SCOPE_KEY 必须一致。
+
+全新安装到此跳过第 3、4 节，继续第 5 节的网页验收。已有实例迁移才需要以下备份与恢复流程。
 
 ## 3. Windows 上制作迁移包
 
@@ -95,7 +114,7 @@ docker compose ps
 docker compose logs --tail=100 sqlbot
 ```
 
-恢复脚本校验文件哈希、拒绝已有业务表或 runtime 文件，使用事务恢复数据库，不执行清库。若中途失败，不盲目重复运行或删除卷：先保留日志和失败状态，请维护者检查。当前统一授权初始化依赖已有金蝶数据源，因此不能跳过恢复直接启动空库。
+恢复脚本校验文件哈希、拒绝已有业务表或 runtime 文件，使用事务恢复数据库，不执行清库。若中途失败，不盲目重复运行或删除卷：先保留日志和失败状态，请维护者检查。以上恢复步骤仅适用于迁移；全新安装跳过恢复，启动后在网页配置即可。
 
 数据库存放在 `sqlbot-custom_postgres-data` 命名卷；持久文件在本目录 runtime。重建镜像不删除这些数据。**不要运行 `docker compose down -v`**。
 
