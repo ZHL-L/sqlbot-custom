@@ -291,6 +291,13 @@
     "chart_selected": "Selected {0}"
   },
   "qa": {
+    "query_progress": {
+      "prepare": "Prepare query", "sql": "Generate and validate SQL", "query": "Query database", "chart": "Prepare results",
+      "running_prepare": "Preparing query", "running_sql": "Generating and validating SQL", "running_query": "Querying database", "running_chart": "Preparing results",
+      "complete": "Query completed", "error": "Query incomplete", "stopped": "Stopped waiting", "stages": "Query stages",
+      "waited": "Waiting {seconds}s", "timing_note": "Stage times come from execution logs and exclude some queuing, transfer and save time. — means not recorded.",
+      "request_failed": "The query request failed. Please try again.", "interrupted": "Connection interrupted before completion was confirmed. Please try again.", "result_failed": "Could not load the result data. Please refresh."
+    },
     "retrieve_error": "No content available",
     "retrieve_again": "Retrieve Again",
     "recently": "recently",

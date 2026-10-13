@@ -167,6 +167,12 @@ export const routes = [
     meta: { hidden: true },
     children: [
       {
+        path: 'business-metadata',
+        name: 'business-metadata',
+        component: () => import('@/views/system/business-metadata/index.vue'),
+        meta: { title: '业务口径', iconActive: 'ds', iconDeActive: 'noDs' },
+      },
+      {
         path: 'sales-access',
         name: 'sales-access',
         component: () => import('@/views/system/sales-access/index.vue'),

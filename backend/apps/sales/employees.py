@@ -8,6 +8,7 @@ import unicodedata
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.scope import traverse_scope
 
 from apps.mcp.sales_access import SalesAccessDenied, SalesQueryRejected
 
@@ -72,7 +73,9 @@ def check_employee_sql(sql, scope, ds):
     if scope.org_ids is None:
         return
     targets = []
-    for node in sqlglot.parse_one(sql, read='tsql').walk():
+    tree = sqlglot.parse_one(sql, read='tsql')
+    scopes = {id(s.expression): s for s in traverse_scope(tree)}
+    for node in tree.walk():
         if node.args.get('negate') or any(isinstance(parent, exp.Not) for parent in _parents(node)):
             continue
         pairs = []
@@ -86,9 +89,20 @@ def check_employee_sql(sql, scope, ds):
             # LOWER/TRIM wrappers are common in generated employee name filters.
             while isinstance(left, (exp.Lower, exp.Upper, exp.Trim, exp.Paren)):
                 left = left.this
-            if (isinstance(left, exp.Column) and left.name.lower() in ('employee_name', 'employee_id')
-                    and isinstance(value, (exp.Literal, exp.National))):
-                targets.append((left.name.lower(), str(value.this), isinstance(node, exp.Like)))
+            if not isinstance(left, exp.Column) or not isinstance(value, (exp.Literal, exp.National)):
+                continue
+            name = left.name.lower()
+            field = {'employee_name': 'employee_name', 'f_shxi_text_qtr': 'employee_name',
+                     'employee_id': 'employee_id', 'f_nd_splitempid': 'employee_id'}.get(name)
+            if name == 'fid':
+                query_scope = scopes.get(id(left.find_ancestor(exp.Select)))
+                source = query_scope.sources.get(left.table) if query_scope and left.table else None
+                if query_scope and not left.table and len(query_scope.sources) == 1:
+                    source = next(iter(query_scope.sources.values()))
+                if isinstance(source, exp.Table) and source.name.lower() == 't_hr_empinfo':
+                    field = 'employee_id'
+            if field:
+                targets.append((field, str(value.this), isinstance(node, exp.Like)))
     if not targets:
         return
     rows = load_directory(ds)

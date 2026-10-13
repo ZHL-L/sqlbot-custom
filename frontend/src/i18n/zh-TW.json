@@ -291,6 +291,13 @@
     "chart_selected": "已選{0}"
   },
   "qa": {
+    "query_progress": {
+      "prepare": "準備查詢", "sql": "產生與驗證 SQL", "query": "查詢資料庫", "chart": "產生顯示結果",
+      "running_prepare": "正在準備查詢", "running_sql": "正在產生與驗證 SQL", "running_query": "正在查詢資料庫", "running_chart": "正在產生顯示結果",
+      "complete": "查詢已完成", "error": "查詢未完成", "stopped": "已停止等待", "stages": "問數處理階段",
+      "waited": "已等待 {seconds} 秒", "timing_note": "階段耗時來自執行日誌，不含部分排隊、傳輸及儲存時間；— 表示未記錄。",
+      "request_failed": "查詢請求未成功，請稍後重試。", "interrupted": "連線已中斷，本次查詢尚未確認完成，請重試。", "result_failed": "結果資料載入失敗，請重新整理。"
+    },
     "retrieve_error": "暫無內容",
     "retrieve_again": "重新取得",
     "recently": "最近",

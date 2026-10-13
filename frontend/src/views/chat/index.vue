@@ -21,6 +21,8 @@
         v-model:loading="loading"
         :in-popover="!chatListSideBarShow"
         :app-name="customName"
+        :has-restricted-history="hasRestrictedHistory"
+        @dismiss-history-notice="dismissHistoryNotice"
         @go-empty="goEmpty"
         @on-chat-created="onChatCreated"
         @on-click-history="onClickHistory"
@@ -60,6 +62,8 @@
           v-model:loading="loading"
           :in-popover="!chatListSideBarShow"
           :app-name="customName"
+          :has-restricted-history="hasRestrictedHistory"
+        @dismiss-history-notice="dismissHistoryNotice"
           @go-empty="goEmpty"
           @on-chat-created="onChatCreated"
           @on-click-history="onClickHistory"
@@ -85,6 +89,8 @@
           v-model:current-chat="currentChat"
           v-model:loading="loading"
           :app-name="customName"
+          :has-restricted-history="hasRestrictedHistory"
+        @dismiss-history-notice="dismissHistoryNotice"
           :in-popover="false"
           @go-empty="goEmpty"
           @on-chat-created="onChatCreated"
@@ -545,6 +551,14 @@ const scrollToBottom = debounce(() => {
 
 const loading = ref<boolean>(false)
 const chatList = ref<Array<ChatInfo>>([])
+const hasRestrictedHistory = ref(false)
+const historyNoticeKey = ref<string | null>(null)
+function dismissHistoryNotice() {
+  hasRestrictedHistory.value = false
+  if (historyNoticeKey.value) {
+    try { localStorage.setItem(`sqlbot:history-notice:${historyNoticeKey.value}`, 'dismissed') } catch { /* Storage may be disabled. */ }
+  }
+}
 const appearanceStore = useAppearanceStoreWithOut()
 
 const currentChatId = ref<number | undefined>()
@@ -683,9 +697,15 @@ const createNewChat = async () => {
 function getChatList(callback?: () => void) {
   loading.value = true
   chatApi
-    .list()
+    .listWithStatus()
     .then((res) => {
-      chatList.value = chatApi.toChatInfoList(res)
+      historyNoticeKey.value = res.history_notice_key
+      let dismissed = false
+      if (res.history_notice_key) {
+        try { dismissed = localStorage.getItem(`sqlbot:history-notice:${res.history_notice_key}`) === 'dismissed' } catch { /* Keep the notice visible. */ }
+      }
+      hasRestrictedHistory.value = res.has_restricted_history && !dismissed
+      chatList.value = chatApi.toChatInfoList(res.items)
     })
     .finally(() => {
       loading.value = false
@@ -954,6 +974,7 @@ function getRecordUsage(recordId: any) {
                 record.duration = logHistory.duration
                 record.finish_time = logHistory.finish_time
                 record.total_tokens = logHistory.total_tokens
+                record.stage_durations = logHistory.stage_durations
               }
             })
           }

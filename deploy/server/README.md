@@ -1,5 +1,7 @@
 # SQLBot 二开版：单服务器首次迁移
 
+首版发布范围和验证记录见 [首版服务器试运行](../../docs/server-trial-v1.md)。
+
 状态：部署准备文件，尚未在 Linux Docker 中构建或启动验收。不能将静态检查通过视为部署成功。
 本地 Windows 启动方式不变。本目录用于迁移当前已有数据的实例，不是空白数据库初始化向导。
 
@@ -19,7 +21,7 @@
 先在本地完成测试、提交和推送（当前新修改不会自动推送）。服务器从公司授权的私有仓库拉取指定提交，保留原项目 LICENSE。不要将个人访问令牌写进 Git URL 或脚本。
 
 ```bash
-git clone --branch mcp/local-mcp https://github.com/ZHL-L/sqlbot-custom.git
+git clone --branch main https://github.com/ZHL-L/sqlbot-custom.git
 cd sqlbot-custom/deploy/server
 uname -m
 docker version
@@ -46,7 +48,7 @@ cp -n wecom.env.example config/wecom.env
 - `postgres.env`：新服务器数据库用户名、库名和新随机密码；不需要与 Windows PostgreSQL 密码一致。初始化后不要只改密码文件，已创建数据库的密码不会自动改变。
 - `sqlbot.env`：从本机 `.env` 单独安全转移 SECRET_KEY 和 WECOM_SCOPE_KEY；设置实际网页地址及 CORS。迁移现有模型、数据源配置后仍须实测能否解密并访问。
 - `wecom.env`：从 `.env.wecom` 转移机器人、自建应用凭证、SQLBot 服务账号密码及工作空间/数据源/模型 ID。WECOM_SCOPE_KEY 必须和后端相同。不要把示例 ID 当作实际 ID。
-- `.env`：设置唯一 RELEASE_TAG，如 `trial-20261008-1`，SOURCE_REVISION 填 `git rev-parse HEAD` 的完整输出；同一个发布标签不要覆盖成另一版镜像。
+- `.env`：设置唯一 RELEASE_TAG，如 `trial-20261013-1`，SOURCE_REVISION 填 `git rev-parse HEAD` 的完整输出；同一个发布标签不要覆盖成另一版镜像。
 - 不将整个本地 `.env` 直接复制到服务器：Windows 路径、localhost 数据库地址、开发端口不适用。原环境和新环境使用相同业务权限数据库；不要重新导入过期 JSON 授权名单。
 - 企微自建应用若配置了可信 IP，核对服务器出口 IP。不要在日志或聊天中发送 Secret。
 
@@ -55,6 +57,8 @@ python3 check_config.py
 docker compose config --quiet
 docker compose --profile bot build
 ```
+
+首版默认仅构建现代浏览器前端，减少小内存服务器构建负担；已在本地通过同配置构建。若确需旧浏览器兼容包，构建时追加 `--build-arg SQLBOT_MODERN_BUILD=0`，需额外验证兼容性与内存。
 
 构建目前沿用上游两种基础镜像的 latest 标签，后端也尚无已提交的 uv.lock。首个试运行镜像需要实际验收后固定：记录 `docker image inspect` 的 ID/RepoDigests，把生成的 `/opt/sqlbot/app/uv.lock` 导出保存，后续再固定基础镜像 digest 和后端锁文件。不能保证在不同日期重新构建会得到完全相同的依赖。
 
@@ -126,7 +130,7 @@ docker compose logs --tail=50 wecom
 - 更新前：安排停写，停止 wecom/sqlbot，保留 postgres；用 `docker compose exec -T postgres pg_dump -U sqlbot -d sqlbot -Fc --no-owner --no-acl > backups/pre-update.dump` 备份（用户名/库名按实际配置），同时备份 runtime 和受保护配置。此重定向命令用于 Ubuntu Bash，不用于 Windows PowerShell 二进制备份。
 - 从私有仓库取已验收提交，用新 RELEASE_TAG 构建；再次通过 config/check 后先启动 sqlbot，再启动 wecom。
 - sqlbot 被重新创建时，机器人共享的网络空间也需要更新。维护窗口先 `docker compose --profile bot stop wecom`，更新 sqlbot 后执行 `docker compose --profile bot up -d --force-recreate wecom`，不单独沿用旧机器人容器。
-- 保存每版两个应用镜像，例如 `docker image save -o backups/trial-images.tar sqlbot-custom:trial-20261008-1 sqlbot-wecom:trial-20261008-1`；同时记录 PostgreSQL 镜像实际 digest，备份不能只存在服务器同一块盘。
+- 保存每版两个应用镜像，例如 `docker image save -o backups/trial-images.tar sqlbot-custom:trial-20261013-1 sqlbot-wecom:trial-20261013-1`；同时记录 PostgreSQL 镜像实际 digest，备份不能只存在服务器同一块盘。
 - 仅代码变化且数据库向后兼容，才可换回旧标签启动。有数据库迁移时，优先在新的隔离实例恢复升级前数据库和文件并验证，不能只回退镜像或将旧备份强行覆盖现库。
 - 若试运行失败，停止服务器机器人，确认断开后再启动保留的本机机器人。本机数据库不会自动包含服务器试运行期间的新记录/配置，需要明确以哪一份为准。
 

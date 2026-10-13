@@ -318,11 +318,28 @@ def updateField(session: SessionDep, field: CoreField):
 
 def preview(session: SessionDep, current_user: CurrentUser, id: int, data: TableObj):
     ds = session.query(CoreDatasource).filter(CoreDatasource.id == id).first()
+    if ds is None:
+        raise HTTPException(status_code=404, detail='Datasource not found')
+    # Management preview is distinct from model-generated sales queries.
+    # Recheck the persisted superadmin account; never accept a client-side flag.
+    from apps.system.models.user import UserModel
+    from apps.sales.guards import deny_raw_sales
+    account = session.get(UserModel, current_user.id)
+    if not account or account.status != 1:
+        raise HTTPException(status_code=403, detail='账号不可用')
+    admin_preview = account.id == 1 and account.account == 'admin'
+    if not admin_preview:
+        deny_raw_sales(ds.id)
     # check_status(session, ds, True)
 
     # ignore data's fields param, query fields from database
     if not data.table.id:
         return {"fields": [], "data": [], "sql": ''}
+
+    table = session.query(CoreTable).filter(
+        CoreTable.id == data.table.id, CoreTable.ds_id == ds.id).first()
+    if table is None:
+        raise HTTPException(status_code=404, detail='Table not found in datasource')
 
     fields = session.query(CoreField).filter(CoreField.table_id == data.table.id).order_by(
         CoreField.field_index.asc()).all()
@@ -351,7 +368,6 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
     if fields is None or len(fields) == 0:
         return {"fields": [], "data": [], "sql": ''}
 
-    table = session.query(CoreTable).filter(CoreTable.id == data.table.id).first()
     conf = DatasourceConf(**json.loads(aes_decrypt(ds.configuration))) if ds.type != "excel" else get_engine_config()
     sql: str = ""
     if ds.type == "mysql" or ds.type == "doris" or ds.type == "starrocks" or ds.type == "hive":
@@ -389,6 +405,11 @@ def preview(session: SessionDep, current_user: CurrentUser, id: int, data: Table
         sql = f"""SELECT "{'", "'.join(fields)}" FROM "{table.table_name}"
             {where}
             LIMIT 100"""
+    if admin_preview:
+        # Only the fixed, bounded SELECT assembled above may use this path.
+        # The low-level executor still checks that the SQL is read-only.
+        from apps.db.db import _exec_sql_impl
+        return _exec_sql_impl(ds, sql, True)
     return exec_sql(ds, sql, True)
 
 

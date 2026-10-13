@@ -4,6 +4,8 @@ import { Chat, chatApi, ChatInfo, type ChatMessage, ChatRecord, questionApi } fr
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import ChartBlock from '@/views/chat/chat-block/ChartBlock.vue'
 import JSONBig from 'json-bigint'
+import { useI18n } from 'vue-i18n'
+import QueryProgress from '../QueryProgress.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -83,6 +85,22 @@ const _loading = computed({
 })
 
 const stopFlag = ref(false)
+const { t } = useI18n()
+const progressStage = ref<'prepare' | 'sql' | 'query' | 'chart'>('prepare')
+const progressStatus = ref<'idle' | 'running' | 'complete' | 'error' | 'stopped'>('idle')
+const historyDurations = ref<ChatRecord['stage_durations']>()
+let activeController: AbortController | undefined
+
+async function loadHistoryTimings() {
+  const id = props.message?.record?.id
+  if (!id) return
+  try {
+    const usage = await chatApi.get_chart_usage(id)
+    historyDurations.value = usage.stage_durations
+  } catch {
+    // Optional timings must not hide a query result or bypass history permissions.
+  }
+}
 
 const sendMessage = async () => {
   stopFlag.value = false
@@ -99,7 +117,18 @@ const sendMessage = async () => {
   if (_currentChatId.value === undefined) {
     error = true
   }
-  if (error) return
+  if (error) {
+    _loading.value = false
+    emits('error')
+    return
+  }
+
+  progressStage.value = 'prepare'
+  progressStatus.value = 'running'
+  historyDurations.value = undefined
+  currentRecord.stage_durations = undefined
+  let receivedFinish = false
+  let dataRequest: Promise<boolean> | undefined
 
   try {
     _currentChat.value.latest_record_time = new Date()
@@ -110,11 +139,15 @@ const sendMessage = async () => {
     })
 
     const controller: AbortController = new AbortController()
+    activeController = controller
     const param = {
       question: currentRecord.question,
       chat_id: _currentChatId.value,
     }
     const response = await questionApi.add(param, controller)
+    if (!response.ok || !response.body) {
+      throw new Error(t('qa.query_progress.request_failed'))
+    }
     const reader = response.body.getReader()
     const decoder = new TextDecoder('utf-8')
 
@@ -131,7 +164,6 @@ const sendMessage = async () => {
 
       const { done, value } = await reader.read()
       if (done) {
-        _loading.value = false
         break
       }
 
@@ -162,10 +194,19 @@ const sendMessage = async () => {
                 showClose: true,
               })
               _loading.value = false
+              progressStatus.value = 'error'
+              currentRecord.error = data.msg || t('qa.query_progress.request_failed')
+              emits('error', currentRecord.id)
+              controller.abort()
               return
             }
 
             switch (data.type) {
+              case 'progress':
+                if (['prepare', 'sql', 'query', 'chart'].includes(data.stage)) {
+                  progressStage.value = data.stage
+                }
+                break
               case 'id':
                 currentRecord.id = data.id
                 _currentChat.value.records[index.value].id = data.id
@@ -192,8 +233,9 @@ const sendMessage = async () => {
                 break
               case 'error':
                 currentRecord.error = data.content
+                progressStatus.value = 'error'
                 emits('error', currentRecord.id)
-                break
+                return
               case 'sql-result':
                 sql_answer += data.reasoning_content
                 _currentChat.value.records[index.value].sql_answer = sql_answer
@@ -202,7 +244,7 @@ const sendMessage = async () => {
                 _currentChat.value.records[index.value].sql = data.content
                 break
               case 'sql-data':
-                getChatData(_currentChat.value.records[index.value].id)
+                dataRequest = getChatData(_currentChat.value.records[index.value].id)
                 break
               case 'chart-result':
                 chart_answer += data.reasoning_content
@@ -217,7 +259,7 @@ const sendMessage = async () => {
                 }
                 break
               case 'finish':
-                emits('finish', currentRecord.id)
+                receivedFinish = true
                 break
             }
             await nextTick()
@@ -225,7 +267,18 @@ const sendMessage = async () => {
         }
       }
     }
+    if (stopFlag.value) return
+    if (!receivedFinish) throw new Error(t('qa.query_progress.interrupted'))
+    if (dataRequest && !(await dataRequest)) {
+      throw new Error(t('qa.query_progress.result_failed'))
+    }
+    if (stopFlag.value) return
+    progressStatus.value = 'complete'
+    // Wait for stream EOF so the backend has finalized its record and logs.
+    emits('finish', currentRecord.id)
   } catch (error) {
+    if (stopFlag.value) return
+    progressStatus.value = 'error'
     if (!currentRecord.error) {
       currentRecord.error = ''
     }
@@ -234,8 +287,10 @@ const sendMessage = async () => {
     }
     currentRecord.error = currentRecord.error + 'Error:' + error
     console.error('Error:', error)
-    emits('error')
+    emits('error', currentRecord.id)
   } finally {
+    activeController?.abort()
+    activeController = undefined
     _loading.value = false
   }
 }
@@ -244,7 +299,7 @@ const loadingData = ref(false)
 
 function getChatData(recordId?: number) {
   loadingData.value = true
-  chatApi
+  return chatApi
     .get_chart_data(recordId)
     .then((response) => {
       _currentChat.value.records.forEach((record) => {
@@ -252,7 +307,9 @@ function getChatData(recordId?: number) {
           record.data = response
         }
       })
+      return true
     })
+    .catch(() => false)
     .finally(() => {
       loadingData.value = false
       emits('scrollBottom')
@@ -260,7 +317,10 @@ function getChatData(recordId?: number) {
 }
 
 function stop() {
+  if (progressStatus.value !== 'running') return
   stopFlag.value = true
+  progressStatus.value = 'stopped'
+  activeController?.abort()
   _loading.value = false
   emits('stop')
 }
@@ -273,6 +333,11 @@ onBeforeUnmount(() => {
 })
 
 onMounted(() => {
+  if (props.message?.record?.id && !props.message.isTyping) {
+    if (props.message.record.error) progressStatus.value = 'error'
+    else if (props.message.record.finish) progressStatus.value = 'complete'
+    if (progressStatus.value !== 'idle') loadHistoryTimings()
+  }
   if (props.message?.record?.id && props.message?.record?.finish && !props.message?.record?.error) {
     getChatData(props.message.record.id)
   }
@@ -283,6 +348,11 @@ defineExpose({ sendMessage, index: () => index.value, stop })
 
 <template>
   <BaseAnswer v-if="message" :message="message" :reasoning-name="reasoningName" :loading="_loading">
+    <QueryProgress
+      :stage="progressStage"
+      :status="progressStatus"
+      :durations="message.record?.stage_durations ?? historyDurations"
+    />
     <ChartBlock
       v-if="!message.record?.error"
       v-model:show-label="showLabel"

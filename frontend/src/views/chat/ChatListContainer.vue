@@ -20,6 +20,7 @@ const props = withDefaults(
     currentChat?: ChatInfo
     loading?: boolean
     appName?: string
+    hasRestrictedHistory?: boolean
   }>(),
   {
     chatList: () => [],
@@ -28,10 +29,12 @@ const props = withDefaults(
     loading: false,
     inPopover: false,
     appName: '',
+    hasRestrictedHistory: false,
   }
 )
 
 const emits = defineEmits([
+  'dismissHistoryNotice',
   'goEmpty',
   'onChatCreated',
   'onClickHistory',
@@ -248,6 +251,17 @@ function onChatRenamed(chat: Chat) {
       />
     </el-header>
     <el-main class="chat-list">
+      <el-alert
+        v-if="hasRestrictedHistory"
+        class="history-access-notice"
+        title="部分历史对话已限制访问"
+        type="info"
+        :closable="false"
+        show-icon
+      >
+        <p style="margin: 0">当前权限与部分历史对话不匹配，相关记录已隐藏，并未删除。请点击上方“新建对话”，按当前权限继续查询。</p>
+        <el-button link type="primary" @click="emits('dismissHistoryNotice')">知道了</el-button>
+      </el-alert>
       <div v-if="!computedChatList.length" class="empty-search">
         {{ !!search ? $t('datasource.relevant_content_found') : $t('dashboard.no_chat') }}
       </div>
@@ -271,6 +285,11 @@ function onChatRenamed(chat: Chat) {
 </template>
 
 <style scoped lang="less">
+.history-access-notice {
+  margin-bottom: 12px;
+  align-items: flex-start;
+}
+
 .chat-container-right-container {
   background: rgba(245, 246, 247, 1);
 

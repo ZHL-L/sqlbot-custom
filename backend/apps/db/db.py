@@ -781,8 +781,10 @@ def exec_sql(ds: CoreDatasource | AssistantOutDsSchema, sql: str, origin_column=
     if sales_context:
         from apps.mcp.sales_dataset import compile_scoped_sql
         from apps.sales.employees import check_employee_sql
+        from apps.sales.schema import load_query_catalog
         sales_context.validate(ds.id)
-        scoped_sql = compile_scoped_sql(sql, sales_context.scope)
+        catalog, schema = load_query_catalog(ds, sales_context)
+        scoped_sql = compile_scoped_sql(sql, sales_context.scope, catalog=catalog, schema=schema)
         check_employee_sql(sql, sales_context.scope, ds)
         sales_context.validate(ds.id)
         sql = scoped_sql

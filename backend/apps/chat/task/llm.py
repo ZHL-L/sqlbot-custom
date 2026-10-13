@@ -42,7 +42,7 @@ from apps.data_training.curd.data_training import get_training_template
 from apps.datasource.crud.datasource import get_table_schema, get_tables_sample_data
 from apps.datasource.crud.permission import get_row_permission_filters, is_normal_user
 from apps.datasource.embedding.ds_embedding import get_ds_embedding
-from apps.datasource.models.datasource import CoreDatasource, CoreTable
+from apps.datasource.models.datasource import CoreDatasource
 from apps.db.db import exec_sql, get_version, check_connection, get_sqlglot_dialect
 from apps.system.crud.aimodel_manage import get_ai_model_list_by_workspace
 from apps.system.crud.assistant import AssistantOutDs, AssistantOutDsFactory, get_assistant_ds
@@ -53,7 +53,8 @@ from apps.terminology.curd.terminology import expand_with_terminology
 from apps.terminology.curd.terminology import get_terminology_template
 from common.core.config import settings
 from apps.mcp.sales_gateway import ScopeStore, DEFAULT_STATE
-from apps.mcp.sales_dataset import SCHEMA as SALES_SCHEMA, TABLE as SALES_TABLE, compile_scoped_sql
+from apps.sales.schema import build_schema as build_sales_schema
+from apps.chat.progress import progress_event
 from apps.mcp.sales_access import SalesAccessDenied
 from apps.sales.notices import sales_notice, failure_response, check_question_scope
 from apps.sales.employees import check_employee_question
@@ -563,20 +564,10 @@ class LLMService:
     def choose_table_schema(self, _session: Session):
         if self.sales_context:
             self.sales_context.validate(self.ds.id)
-            self.chat_question.db_schema = SALES_SCHEMA
-            # Editable business notes remain useful, but cannot grant access to
-            # original tables. SQL enforcement below is independent of prompts.
-            rows = _session.query(CoreTable.custom_comment).filter(
-                CoreTable.ds_id == self.ds.id,
-                CoreTable.table_name.in_(["ND_T_OrderSplitEntry", "T_SAL_ORDER", "T_HR_EMPINFO",
-                                         "T_PUR_REQUISITION", "T_ORG_ORGANIZATIONS_L"])).all()
-            notes = list(dict.fromkeys(r[0] for r in rows if r[0]))
-            if notes:
-                self.chat_question.db_schema += ("\n以下是数据源管理中维护的业务备注，计算口径可据此更新。"
-                    "原表字段必须换成上面虚拟表的等价字段，不能执行原表SQL；备注不改变组织授权或可访问字段。"
-                    "缺少等价字段时说明暂不支持。\n" + "\n".join(notes)[:50000])
+            self.chat_question.db_schema, tables = build_sales_schema(
+                _session, self.current_user, self.ds, self.sales_context.scope)
             self.chat_question.sample_data = ""
-            return [SALES_TABLE]
+            return tables
         self.current_logs[OperationEnum.CHOOSE_TABLE] = start_log(session=_session,
                                                                   operate=OperationEnum.CHOOSE_TABLE,
                                                                   record_id=self.record.id,
@@ -607,6 +598,8 @@ class LLMService:
         return tables
 
     def generate_analysis(self, _session: Session):
+        if self.sales_context:
+            self.sales_context.validate(self.record.datasource)
         fields = self.get_fields_from_chart(_session)
         self.chat_question.fields = orjson.dumps(fields).decode()
         data = get_chat_chart_data(_session, self.record.id)
@@ -643,6 +636,8 @@ class LLMService:
         full_thinking_text = ''
         full_analysis_text = ''
         token_usage = {}
+        if self.sales_context:
+            self.sales_context.validate(self.record.datasource)
         res = process_stream(self.llm.stream(analysis_msg), token_usage)
         for chunk in res:
             if chunk.get('content'):
@@ -668,6 +663,8 @@ class LLMService:
                                            answer=orjson.dumps({'content': full_analysis_text}).decode())
 
     def generate_predict(self, _session: Session):
+        if self.sales_context:
+            self.sales_context.validate(self.record.datasource)
         fields = self.get_fields_from_chart(_session)
         self.chat_question.fields = orjson.dumps(fields).decode()
         data = get_chat_chart_data(_session, self.record.id)
@@ -695,6 +692,8 @@ class LLMService:
         full_thinking_text = ''
         full_predict_text = ''
         token_usage = {}
+        if self.sales_context:
+            self.sales_context.validate(self.record.datasource)
         res = process_stream(self.llm.stream(predict_msg), token_usage)
         for chunk in res:
             if chunk.get('content'):
@@ -722,7 +721,8 @@ class LLMService:
 
         # get schema
         if self.ds and not self.chat_question.db_schema:
-            self.chat_question.db_schema, tables = self.out_ds_instance.get_db_schema(
+            self.chat_question.db_schema, tables = build_sales_schema(
+                _session, self.current_user, self.ds, self.sales_context.scope) if self.sales_context else self.out_ds_instance.get_db_schema(
                 self.ds.id, self.chat_question.question) if self.out_ds_instance else get_table_schema(
                 session=_session,
                 current_user=self.current_user, ds=self.ds,
@@ -1433,6 +1433,8 @@ class LLMService:
         json_result: Dict[str, Any] = {'success': True}
         _session = None
         try:
+            if in_chat:
+                yield progress_event('prepare')
             _session = session_maker()
             if self.sales_context:
                 check_question_scope(self.chat_question.question, self.sales_context.scope)
@@ -1457,10 +1459,9 @@ class LLMService:
                         save_extracted_keywords(_session, self.record.id,
                                                 expanded_keywords=expanded, extracted_keywords=kw_result)
 
-                if not self.sales_context:
-                    self.filter_terminology_template(_session, oid, ds_id)
-                    self.filter_training_template(_session, oid, ds_id)
-                    self.filter_custom_prompts(_session, CustomPromptTypeEnum.GENERATE_SQL, oid, ds_id)
+                self.filter_terminology_template(_session, oid, ds_id)
+                self.filter_training_template(_session, oid, ds_id)
+                self.filter_custom_prompts(_session, CustomPromptTypeEnum.GENERATE_SQL, oid, ds_id)
 
                 self.init_messages(_session)
 
@@ -1503,6 +1504,8 @@ class LLMService:
                 raise SQLBotDBConnectionError('Connect DB failed')
 
             # generate sql
+            if in_chat:
+                yield progress_event('sql')
             sql_res = self.generate_sql(_session)
             full_sql_text = ''
             for chunk in sql_res:
@@ -1610,6 +1613,8 @@ class LLMService:
                     yield json_result
                 return
 
+            if in_chat:
+                yield progress_event('query')
             self.current_logs[OperationEnum.EXECUTE_SQL] = start_log(session=_session,
                                                                      operate=OperationEnum.EXECUTE_SQL,
                                                                      record_id=self.record.id, local_operation=True)
@@ -1655,7 +1660,10 @@ class LLMService:
                 return
 
             # generate chart
-            used_tables_schema, used_tables = (SALES_SCHEMA, [SALES_TABLE]) if self.sales_context else self.out_ds_instance.get_db_schema(
+            if in_chat:
+                yield progress_event('chart')
+            used_tables_schema, used_tables = build_sales_schema(
+                _session, self.current_user, self.ds, self.sales_context.scope) if self.sales_context else self.out_ds_instance.get_db_schema(
                 self.ds.id, self.chat_question.question, embedding=False,
                 table_list=tables) if self.out_ds_instance else get_table_schema(
                 session=_session,
@@ -1797,6 +1805,11 @@ class LLMService:
 
     def run_analysis_or_predict_task_async(self, session: Session, action_type: str, base_record: ChatRecord,
                                            in_chat: bool = True, stream: bool = True):
+        if self.sales_context:
+            self.sales_context.validate(base_record.datasource)
+            if (base_record.chat_id != self.sales_context.chat_id
+                    or base_record.create_by != self.sales_context.sqlbot_user):
+                raise SalesAccessDenied('分析或预测的原始记录不属于当前授权会话')
         self.set_record(save_analysis_predict_record(session, base_record, action_type))
         self.future = executor.submit(self.run_analysis_or_predict_task_cache, action_type, in_chat, stream)
 
@@ -1808,6 +1821,8 @@ class LLMService:
         json_result: Dict[str, Any] = {'success': True}
         _session = None
         try:
+            if self.sales_context:
+                self.sales_context.validate(self.record.datasource)
             _session = session_maker()
             if in_chat:
                 yield 'data:' + orjson.dumps({'type': 'id', 'id': self.get_record().id}).decode() + '\n\n'
@@ -1880,7 +1895,7 @@ class LLMService:
 
                         # generate picture
                         try:
-                            if chart.get('type') != 'table':
+                            if chart.get('type') != 'table' and not self.sales_context:
                                 # yield '### generated chart picture\n\n'
 
                                 _data = get_chat_chart_data(_session, self.record.id)
@@ -1919,7 +1934,13 @@ class LLMService:
         except Exception as e:
             traceback.print_exc()
             error_msg: str
-            if isinstance(e, SingleMessageError):
+            if isinstance(e, SalesAccessDenied):
+                error_msg = orjson.dumps(sales_notice(e)).decode()
+                json_result.update(failure_response(e))
+            elif self.sales_context and not isinstance(e, SingleMessageError):
+                error_msg = orjson.dumps(sales_notice(code='sales_query_failed')).decode()
+                json_result.update(failure_response(code='sales_query_failed'))
+            elif isinstance(e, SingleMessageError):
                 error_msg = str(e)
             else:
                 error_msg = orjson.dumps({'message': str(e), 'traceback': traceback.format_exc(limit=1)}).decode()

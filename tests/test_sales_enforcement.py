@@ -11,7 +11,7 @@ import sqlglot
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from apps.mcp.sales_access import SalesScope, SalesAccessDenied, authorize_sales_member
-from apps.mcp.sales_dataset import compile_scoped_sql, relation_sql
+from apps.mcp.sales_dataset import compile_scoped_sql
 from apps.mcp.sales_gateway import ScopeStore, SalesContext, verify_delegation, may_reuse_chat
 from integrations.wecom.sales import signed_arguments
 
@@ -40,43 +40,49 @@ class DatasetTests(unittest.TestCase):
         return self.db.execute(sqlglot.transpile(secured, read="tsql", write="sqlite")[0]).fetchall()
 
     def test_filter_after_normalization_preserves_shared_order_share(self):
-        self.assertEqual(self.query("SELECT employee_name,split_weight,split_amount,refund_share FROM wecom_sales_split"),
+        self.assertEqual(self.query("""WITH s AS (
+            SELECT FID,F_ND_SPLITEMPID,F_ND_SPLITAMTLC,F_ND_SPLITRATE,
+              SUM(F_ND_SPLITRATE) OVER(PARTITION BY FID) AS total_rate FROM ND_T_OrderSplitEntry)
+            SELECT e.F_SHXI_TEXT_QTR,1.0*s.F_ND_SPLITRATE/s.total_rate,s.F_ND_SPLITAMTLC,
+              1.0*s.F_ND_SPLITRATE/s.total_rate*h.F_UIGP_DECIMAL_83G
+            FROM s JOIN T_HR_EMPINFO e ON e.FID=s.F_ND_SPLITEMPID JOIN T_SAL_ORDER h ON h.FID=s.FID"""),
                          [("Allowed", 0.6, 600, 120)])
-        self.assertEqual(self.query("SELECT order_no FROM wecom_sales_split WHERE org_id=100153 OR 1=1"), [("SHARED",)])
-        self.assertEqual(self.query("SELECT SUM(split_amount) FROM wecom_sales_split WHERE org_id=100153"), [(None,)])
+        self.assertEqual(self.query("SELECT FBILLNO FROM T_SAL_ORDER WHERE 1=1"), [("SHARED",)])
+        self.assertEqual(self.query("SELECT FID FROM T_HR_EMPINFO WHERE F_UIGP_ORGID=100153 OR 1=1"), [(101,)])
+        self.assertEqual(self.query("SELECT FID FROM T_HR_EMPINFO WHERE F_UIGP_ORGID=100153"), [])
 
     def test_all_grant_and_multiple_orgs(self):
         for scope in (SalesScope("test.all", 1, None), SalesScope("test.two", 1, (100101,100153))):
-            self.assertEqual(self.query("SELECT SUM(split_amount),SUM(split_weight) FROM wecom_sales_split", scope),
-                             [(1900, 2.0)])
+            self.assertEqual(self.query("SELECT SUM(F_ND_SPLITAMTLC) FROM ND_T_OrderSplitEntry", scope),
+                             [(1900,)])
 
     def test_monthly_date_functions_keep_organization_filter(self):
         # SQLGlot normalizes DATEFROMPARTS and DATEDIFF datetime arguments to
         # DATE_FROM_PARTS and TIME_STR_TO_TIME; both appeared in real bot queries.
         expressions = [
-            "DATEFROMPARTS(YEAR(approval_date), MONTH(approval_date), 1)",
-            "DATEADD(month, DATEDIFF(month, '1900-01-01', approval_date), '1900-01-01')",
+            "DATEFROMPARTS(YEAR(FAPPROVEDATE), MONTH(FAPPROVEDATE), 1)",
+            "DATEADD(month, DATEDIFF(month, '1900-01-01', FAPPROVEDATE), '1900-01-01')",
         ]
         for expression in expressions:
             with self.subTest(expression=expression):
                 secured = compile_scoped_sql(
-                    f"SELECT {expression} AS month_start, SUM(split_amount) AS amount "
-                    f"FROM wecom_sales_split GROUP BY {expression}", self.scope)
+                    f"SELECT {expression} AS month_start, COUNT(*) AS amount "
+                    f"FROM T_PUR_REQUISITION GROUP BY {expression}", self.scope)
                 self.assertIn('e.F_UIGP_ORGID IN (100101)', secured)
                 parsed = sqlglot.parse_one(secured, read='tsql')
                 self.assertFalse(any(t.name == 'wecom_sales_split'
                     for t in parsed.find_all(sqlglot.exp.Table)))
         with self.assertRaises(SalesAccessDenied):
             compile_scoped_sql("SELECT DATEFROMPARTS(2026, 1, "
-                "(SELECT MAX(FID) FROM T_SAL_ORDER)) FROM wecom_sales_split", self.scope)
+                "(SELECT MAX(FID) FROM other.dbo.T_SAL_ORDER)) FROM T_PUR_REQUISITION", self.scope)
 
     def test_ctes_union_subqueries_and_aliases_are_scoped(self):
         statements = [
-            "WITH x AS (SELECT * FROM wecom_sales_split) SELECT SUM(split_amount) FROM x",
-            "SELECT SUM(s.split_amount) FROM wecom_sales_split s",
-            "SELECT SUM(split_amount) FROM (SELECT * FROM wecom_sales_split) x",
-            "SELECT SUM(split_amount) FROM wecom_sales_split UNION ALL SELECT SUM(split_amount) FROM wecom_sales_split",
-            "WITH T_HR_EMPINFO AS (SELECT 0 AS FID) SELECT SUM(split_amount) FROM wecom_sales_split",
+            "WITH x AS (SELECT * FROM ND_T_OrderSplitEntry) SELECT SUM(F_ND_SPLITAMTLC) FROM x",
+            "SELECT SUM(s.F_ND_SPLITAMTLC) FROM dbo.ND_T_OrderSplitEntry s",
+            "SELECT SUM(F_ND_SPLITAMTLC) FROM (SELECT * FROM ND_T_OrderSplitEntry) x",
+            "SELECT SUM(F_ND_SPLITAMTLC) FROM ND_T_OrderSplitEntry UNION ALL SELECT SUM(F_ND_SPLITAMTLC) FROM ND_T_OrderSplitEntry",
+            "WITH T_HR_EMPINFO AS (SELECT 0 AS FID) SELECT SUM(F_ND_SPLITAMTLC) FROM ND_T_OrderSplitEntry",
         ]
         for sql in statements:
             with self.subTest(sql=sql):
@@ -86,11 +92,11 @@ class DatasetTests(unittest.TestCase):
 
     def test_cannot_access_physical_tables_or_execute_other_statements(self):
         for sql in [
-            "SELECT * FROM T_SAL_ORDER", "SELECT * FROM dbo.wecom_sales_split",
+            "SELECT * FROM UnmappedTable", "SELECT * FROM dbo.wecom_sales_split",
             "SELECT * FROM other.dbo.wecom_sales_split", "SELECT * FROM wecom_sales_split; DELETE FROM x",
             "SELECT * INTO stolen FROM wecom_sales_split", "DELETE FROM wecom_sales_split",
             "SELECT * FROM wecom_sales_split UNION ALL SELECT * FROM T_HR_EMPINFO",
-            "WITH x AS (SELECT * FROM T_HR_EMPINFO) SELECT * FROM x",
+            "WITH x AS (SELECT * FROM UnknownTable) SELECT * FROM x",
             "SELECT (SELECT COUNT(*) FROM T_HR_EMPINFO) FROM wecom_sales_split",
             "SELECT @@VERSION FROM wecom_sales_split", "SELECT dbo.secret_fn() FROM wecom_sales_split",
             "SELECT OBJECT_DEFINITION(1) FROM wecom_sales_split", "SELECT * FROM OPENQUERY(remote,'SELECT 1')",
@@ -99,6 +105,46 @@ class DatasetTests(unittest.TestCase):
         ]:
             with self.subTest(sql=sql), self.assertRaises(SalesAccessDenied):
                 compile_scoped_sql(sql, self.scope)
+
+
+    def test_full_order_group_preserves_denominator_without_exposing_other_orders(self):
+        self.assertEqual(self.query('SELECT FID,SUM(F_ND_SPLITRATE) AS total_rate '
+                                    'FROM ND_T_OrderSplitEntry GROUP BY FID'), [(1,100)])
+        self.assertEqual(self.query("""WITH rates AS (
+            SELECT FID,SUM(F_ND_SPLITRATE) AS total_rate FROM ND_T_OrderSplitEntry GROUP BY FID)
+            SELECT s.F_ND_SPLITAMTLC,1.0*s.F_ND_SPLITRATE/r.total_rate
+            FROM ND_T_OrderSplitEntry s JOIN rates r ON r.FID=s.FID"""), [(600,0.6)])
+        sql = ('WITH unused AS (SELECT FID FROM T_HR_EMPINFO) '
+               'SELECT FID,F_ND_SPLITEMPID,SUM(F_ND_SPLITRATE) OVER(PARTITION BY FID) AS total '
+               'FROM ND_T_OrderSplitEntry')
+        self.assertEqual(self.query(sql), [(1,101,100)])
+        compiled = sqlglot.parse_one(compile_scoped_sql(sql, self.scope), read='tsql')
+        self.assertIsNotNone(compiled.args.get('with_'))
+
+    def test_rate_context_cannot_leak_amounts_or_employee_keys(self):
+        for sql in [
+            'SELECT FID,SUM(F_ND_SPLITRATE),SUM(F_ND_SPLITAMTLC) FROM ND_T_OrderSplitEntry GROUP BY FID',
+            'SELECT FID,SUM(F_ND_SPLITRATE*F_ND_SPLITEMPID) FROM ND_T_OrderSplitEntry GROUP BY FID',
+            'SELECT FID,SUM(F_ND_SPLITRATE) OVER(PARTITION BY FID) AS rate, '
+              'MAX(F_ND_SPLITAMTLC) OVER(PARTITION BY FID) AS amount FROM ND_T_OrderSplitEntry',
+            'SELECT FID,SUM(F_ND_SPLITRATE) OVER() AS rate FROM ND_T_OrderSplitEntry',
+            'SELECT FID,SUM(F_ND_SPLITRATE) OVER(PARTITION BY FID ORDER BY F_ND_SPLITEMPID) AS rate FROM ND_T_OrderSplitEntry',
+            'SELECT FID,SUM(F_ND_SPLITRATE) OVER(PARTITION BY FID) AS rate FROM ND_T_OrderSplitEntry WHERE F_ND_SPLITEMPID=102',
+        ]:
+            with self.subTest(sql=sql), self.assertRaises(SalesAccessDenied):
+                compile_scoped_sql(sql, self.scope)
+
+    def test_catalog_masks_columns_and_blocks_unselected_tables(self):
+        catalog = {'T_HR_EMPINFO': ['FID', 'F_SHXI_TEXT_QTR']}
+        secured = compile_scoped_sql('SELECT * FROM T_HR_EMPINFO', self.scope, catalog=catalog)
+        rows = self.db.execute(sqlglot.transpile(secured, read='tsql', write='sqlite')[0]).fetchall()
+        self.assertEqual(rows, [(101,'Allowed')])
+        with self.assertRaises(SalesAccessDenied):
+            compile_scoped_sql('SELECT * FROM T_SAL_ORDER', self.scope, catalog=catalog)
+        with self.assertRaises(SalesAccessDenied):
+            compile_scoped_sql('SELECT F_ND_SPLITEMPID,SUM(F_ND_SPLITRATE) OVER(PARTITION BY FID) AS rate '
+                'FROM ND_T_OrderSplitEntry', self.scope,
+                catalog={'ND_T_OrderSplitEntry': ['FID','F_ND_SPLITRATE']})
 
 
 class GatewayTests(unittest.TestCase):

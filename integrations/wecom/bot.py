@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .formatting import format_result
 from .images import checked_reply, fetch_image_item, image_item, upload_image
-from .identity import IdentityError, IdentityResolver
+from .identity import IdentityError, IdentityResolver, identity_hint
 from .sales import SalesPermissionDenied, SalesNotice
 
 LOG = logging.getLogger("sqlbot.wecom")
@@ -95,6 +95,7 @@ class Bridge:
         key = None
         acquired = False
         query = None
+        stage = "receive"
         try:
             body = frame.get("body") or {}
             user = (body.get("from") or {}).get("userid")
@@ -110,15 +111,20 @@ class Bridge:
                 return
             if not self.state.claim(msgid):
                 return
+            LOG.info("message_received reference=%s channel=%s", stream_id, kind)
+            stage = "identity"
             try:
                 user = await self.identity.resolve(user)
             except IdentityError as exc:
-                LOG.warning("identity_failed reference=%s reason=%s errcode=%s",
-                            stream_id, exc.reason, exc.code)
+                LOG.warning("identity_failed reference=%s reason=%s errcode=%s hint=%s",
+                            stream_id, exc.reason, exc.code, identity_hint(exc))
                 await self.reply(frame, stream_id,
-                    "成员身份核验未完成，本次没有查询数据。请管理员检查自建应用凭证、成员可见范围和网络。"
-                    f"\n排查编号：{stream_id[:12]}")
+                    "成员身份核验未完成，本次没有查询数据。" + identity_hint(exc)
+                    + (f"\n企微错误码：{exc.code}" if exc.code is not None else "")
+                    + f"\n排查编号：{stream_id[:12]}")
                 return
+            LOG.info("identity_complete reference=%s", stream_id)
+            stage = "command"
             question = ((body.get("text") or {}).get("content", "").strip()
                         if body.get("msgtype") == "text" else "")
             if question in ("我的ID", "我的id", "/whoami"):
@@ -170,7 +176,10 @@ class Bridge:
                 return
             self.active.add(key)
             acquired = True
+            stage = "acknowledge"
             await self.reply(frame, stream_id, "已收到，正在查询数据……", False)
+            stage = "mcp_query"
+            LOG.info("query_started reference=%s chat_id=%s", stream_id, self.state.get_chat(key))
             query = asyncio.create_task(self.sqlbot.question(
                 question, self.state.get_chat(key), lambda cid: self.state.set_chat(key, cid),
                 **({"userid": user} if self.config.sales_access else {})))
@@ -180,6 +189,8 @@ class Bridge:
                     result = query.result()
                     break
                 await self.reply(frame, stream_id, "正在查询数据，请稍候……", False)
+            LOG.info("query_result_received reference=%s chat_id=%s", stream_id, self.state.get_chat(key))
+            stage = "reply"
             await self.finish_result(frame, stream_id, result)
             LOG.info("query_complete reference=%s", stream_id)
         except SalesNotice as exc:
@@ -195,7 +206,7 @@ class Bridge:
             if acquired:
                 # An interrupted backend query may continue; don't reuse its context.
                 self.state.reset(key)
-            LOG.warning("request_failed reference=%s type=%s", stream_id, type(exc).__name__)
+            LOG.warning("request_failed reference=%s stage=%s type=%s", stream_id, stage, type(exc).__name__)
             try:
                 await self.reply(frame, stream_id,
                     "这次查询暂未完成，可能是连接中断或服务暂时繁忙。请稍后重新发送问题。"

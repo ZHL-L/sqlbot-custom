@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch, Mock
+from unittest.mock import patch, Mock, AsyncMock
 
 os.environ['LOG_FORMAT'] = '%(levelname)s %(message)s'
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
@@ -28,6 +28,7 @@ from apps.sales.tables import metadata, config
 from apps.sales.policy import SalesPolicy
 from apps.mcp.sales_access import SalesAccessDenied
 from apps.chat.api.chat import router as chat_router
+from apps.datasource.api.business_metadata import router as business_metadata_router
 from apps.chat.models.chat_model import Chat, ChatRecord, ChatLog
 from apps.system.models.user import UserModel
 from apps.system.models.system_model import UserWsModel
@@ -35,6 +36,7 @@ from apps.datasource.models.datasource import CoreDatasource
 from common.core.deps import get_current_user, get_current_assistant
 from common.core.db import get_session
 from apps.db.db import exec_sql
+from apps.sales.schema import load_query_catalog as actual_query_catalog
 from apps.sales.conversations import WecomSalesContext, account_user, migrate_bound_wecom_history
 
 
@@ -68,11 +70,16 @@ class UnifiedWebTests(unittest.TestCase):
         self.patches = [patch('common.core.db.engine', self.engine),
             patch('apps.sales.guards.get_policy', return_value=self.policy),
             patch('apps.sales.api.get_policy', return_value=self.policy),
-            patch('apps.chat.curd.chat.get_policy', return_value=self.policy)]
+            patch('apps.chat.curd.chat.get_policy', return_value=self.policy),
+            patch('apps.sales.schema.load_query_catalog', return_value=({
+                'T_HR_EMPINFO': ['FID', 'F_SHXI_TEXT_QTR', 'F_UIGP_ORGID'],
+                'ND_T_OrderSplitEntry': ['FID', 'F_ND_SPLITEMPID', 'F_ND_SPLITAMTLC'],
+                'T_SAL_ORDER': ['FID']}, 'dbo'))]
         for p in self.patches: p.start()
         self.app = FastAPI()
         self.app.include_router(api.router)
         self.app.include_router(chat_router)
+        self.app.include_router(business_metadata_router)
         def session_dep():
             with Session(self.engine) as session: yield session
         self.app.dependency_overrides[get_session] = session_dep
@@ -88,9 +95,242 @@ class UnifiedWebTests(unittest.TestCase):
         for p in reversed(self.patches): p.stop()
         self.engine.dispose()
 
+    def test_sales_model_uses_current_web_schema_on_each_question(self):
+        from apps.chat.task.llm import LLMService
+        service = LLMService.__new__(LLMService)
+        service.sales_context = Mock()
+        service.ds = SimpleNamespace(id=1)
+        service.current_user = self.user
+        service.chat_question = SimpleNamespace(db_schema='', sample_data='old')
+        session = Mock()
+        with patch('apps.chat.task.llm.build_sales_schema', side_effect=[
+                ("员工表备注：仅A参与", ['T_HR_EMPINFO']),
+                ("员工表备注：统计禁用员工历史业绩", ['T_HR_EMPINFO'])]) as schema:
+            self.assertEqual(service.choose_table_schema(session), ['T_HR_EMPINFO'])
+            self.assertIn('仅A参与', service.chat_question.db_schema)
+            service.choose_table_schema(session)
+            self.assertIn('禁用员工历史业绩', service.chat_question.db_schema)
+            self.assertEqual(schema.call_count, 2)
+        self.assertEqual(service.chat_question.sample_data, '')
+        self.assertEqual(service.sales_context.validate.call_count, 2)
+
+    def preview_fixture(self):
+        from apps.datasource.models.datasource import CoreTable, CoreField, TableObj
+        CoreTable.__table__.create(self.engine)
+        CoreField.__table__.create(self.engine)
+        with Session(self.engine) as session:
+            session.add(CoreDatasource(id=1, name='Sales', type='sqlServer', configuration='fixture',
+                                       create_by=1, oid=1, recommended_config=1))
+            session.add(CoreTable(id=10, ds_id=1, table_name='T_SAL_ORDER',
+                                 table_comment='', custom_comment=''))
+            session.add(CoreField(id=11, ds_id=1, table_id=10, field_name='FID',
+                                 field_comment='', custom_comment='', field_index=0))
+            session.commit()
+        # Client-provided names must not become the executed SQL.
+        return TableObj(table=CoreTable(id=10, ds_id=1, table_name='OTHER_TABLE'))
+
+    def test_saved_table_field_notes_and_relations_are_read_without_restart(self):
+        from apps.sales.schema import build_schema
+        from apps.datasource.models.datasource import CoreTable, CoreField
+        from apps.datasource.crud.datasource import updateTable, updateField
+        from sqlbot_xpack.permissions.models.ds_rules import DsRules
+        self.preview_fixture()
+        DsRules.__table__.create(self.engine)
+        with Session(self.engine) as session, \
+                patch('apps.datasource.crud.datasource.aes_decrypt', return_value='{"dbSchema":"dbo"}'), \
+                patch('apps.datasource.crud.datasource.run_save_table_embeddings'), \
+                patch('apps.datasource.crud.datasource.run_save_ds_embeddings'):
+            employee = CoreTable(id=20, ds_id=1, table_name='T_HR_EMPINFO',
+                                 table_comment='原始备注', custom_comment='只统计未禁用员工')
+            field = CoreField(id=21, ds_id=1, table_id=20, field_name='FFORBIDSTATUS',
+                              field_type='char', field_comment='原字段说明',
+                              custom_comment="业务条件为A", field_index=0)
+            session.add(employee)
+            session.add(field)
+            session.commit()
+            ds = session.get(CoreDatasource, 1)
+            ds.table_relation = [dict(shape='edge', source=dict(cell='10',port='11'),
+                                      target=dict(cell='20',port='21'))]
+            session.commit()
+            detached = CoreDatasource(id=1)
+            user = SimpleNamespace(id=1, oid=1)
+            scope = self.policy.authorize(1, userid='alice', channel='wecom')
+            before, tables = build_schema(session, user, detached, scope)
+            self.assertEqual(set(tables), {'T_HR_EMPINFO','T_SAL_ORDER'})
+            self.assertIn('只统计未禁用员工', before)
+            self.assertIn('业务条件为A', before)
+            self.assertIn('T_SAL_ORDER.FID=T_HR_EMPINFO.FFORBIDSTATUS', before)
+            employee.custom_comment = '改为统计禁用员工历史数据'
+            field.custom_comment = '本次业务条件为B'
+            updateTable(session, employee)
+            updateField(session, field)
+            ds.table_relation = []
+            session.commit()
+            after, _ = build_schema(session, user, detached, scope)
+            self.assertIn('改为统计禁用员工历史数据', after)
+            self.assertIn('本次业务条件为B', after)
+            self.assertNotIn('业务条件为A', after)
+            self.assertNotIn('T_SAL_ORDER.FID=T_HR_EMPINFO.FFORBIDSTATUS', after)
+            self.assertNotIn('wecom_sales_split', after)
+            employee.checked = False
+            updateTable(session, employee)
+            _, tables = build_schema(session, user, detached, scope)
+            self.assertNotIn('T_HR_EMPINFO', tables)
+            catalog, schema_name = actual_query_catalog(detached, SimpleNamespace(sqlbot_user=1, scope=scope))
+            self.assertEqual(catalog, {'T_SAL_ORDER': ['FID']})
+            self.assertEqual(schema_name, 'dbo')
+
+    def test_business_metadata_lists_only_workspace_metadata_without_credentials(self):
+        self.preview_fixture()
+        self.user = SimpleNamespace(id=1, oid=1)
+        with self.engine.begin() as db:
+            db.execute(insert(CoreDatasource).values(id=2, name='Other workspace', type='sqlServer',
+                configuration='private connection', create_by=1, oid=2, recommended_config=1))
+        self.assertEqual(self.client.get('/business-metadata').json(), [{'id': '1', 'name': 'Sales'}])
+        result = self.client.get('/business-metadata/1')
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()['tables'][0]['id'], '10')
+        self.assertEqual(result.json()['fields'][0]['id'], '11')
+        self.assertNotIn('configuration', result.text)
+        self.assertEqual(self.client.get('/business-metadata/2').status_code, 404)
+
+    def test_business_metadata_edits_are_read_by_query_schema_without_restart(self):
+        from apps.sales.schema import build_schema
+        from sqlbot_xpack.permissions.models.ds_rules import DsRules
+        self.preview_fixture()
+        DsRules.__table__.create(self.engine)
+        self.user = SimpleNamespace(id=1, oid=1)
+        with patch('apps.datasource.crud.datasource.run_save_table_embeddings') as table_embeddings, \
+                patch('apps.datasource.crud.datasource.run_save_ds_embeddings') as ds_embeddings:
+            for kind, item_id, text in [('table', 10, '默认业绩按金额统计'), ('field', 11, '仅用于内部关联')]:
+                response = self.client.put(f'/business-metadata/1/{kind}/{item_id}',
+                    json={'custom_comment': text, 'expected_comment': ''})
+                self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(table_embeddings.call_count, 2)
+            ds_embeddings.assert_called_with([1])
+        with Session(self.engine) as session, \
+                patch('apps.datasource.crud.datasource.aes_decrypt', return_value='{"dbSchema":"dbo"}'):
+            schema, _ = build_schema(session, self.user, CoreDatasource(id=1),
+                self.policy.authorize(1, userid='alice', channel='wecom'))
+            self.assertIn('默认业绩按金额统计', schema)
+            self.assertIn('仅用于内部关联', schema)
+        data = self.client.get('/business-metadata/1').json()
+        self.assertTrue(data['tables'][0]['checked'])
+        self.assertTrue(data['fields'][0]['checked'])
+
+    def test_business_metadata_conflicts_and_wrong_source_do_not_overwrite(self):
+        from apps.datasource.models.datasource import CoreTable
+        self.preview_fixture()
+        self.user = SimpleNamespace(id=1, oid=1)
+        with self.engine.begin() as db:
+            db.execute(insert(CoreDatasource).values(id=2, name='Same workspace', type='sqlServer',
+                configuration='private', create_by=1, oid=1, recommended_config=1))
+            db.execute(update(CoreTable).where(CoreTable.id == 10).values(custom_comment='其他页面的新备注', checked=False))
+        with patch('apps.datasource.crud.datasource.run_save_table_embeddings') as embeddings:
+            payload = {'custom_comment': '旧页面的编辑', 'expected_comment': ''}
+            self.assertEqual(self.client.put('/business-metadata/1/table/10', json=payload).status_code, 409)
+            self.assertEqual(self.client.put('/business-metadata/2/table/10', json=payload).status_code, 404)
+            self.assertEqual(self.client.put('/business-metadata/1/field/999', json=payload).status_code, 404)
+            self.assertEqual(self.client.put('/business-metadata/1/table/10', json={**payload, 'checked': True}).status_code, 422)
+            embeddings.assert_not_called()
+        with Session(self.engine) as session:
+            table = session.get(CoreTable, 10)
+            self.assertEqual(table.custom_comment, '其他页面的新备注')
+            self.assertFalse(table.checked)
+
+    def test_business_metadata_rejects_members_assistants_and_disabled_admin(self):
+        self.preview_fixture()
+        payload = {'custom_comment': 'unauthorized', 'expected_comment': ''}
+        for url in ('/business-metadata', '/business-metadata/1'):
+            self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.put('/business-metadata/1/table/10', json=payload).status_code, 403)
+        self.user = SimpleNamespace(id=1, oid=1)
+        self.assistant = SimpleNamespace(id=99)
+        self.assertEqual(self.client.get('/business-metadata').status_code, 403)
+        self.assistant = None
+        self.assertEqual(self.client.get('/business-metadata', headers={'X-SQLBOT-ASK-TOKEN': 'test'}).status_code, 403)
+        with self.engine.begin() as db:
+            db.execute(update(UserModel).where(UserModel.id == 1).values(status=0))
+        self.assertEqual(self.client.get('/business-metadata').status_code, 403)
+
+    def test_admin_management_preview_allowed_but_raw_query_still_denied(self):
+        from apps.datasource.crud.datasource import preview
+        data = self.preview_fixture()
+        admin = SimpleNamespace(id=1, oid=1)
+        with Session(self.engine) as session, \
+                patch('apps.datasource.crud.datasource.aes_decrypt', return_value='{"dbSchema":"dbo"}'), \
+                patch('apps.db.db._exec_sql_impl', return_value={'fields':['FID'], 'data':[{'FID':1}]}) as execute:
+            result = preview(session, admin, 1, data)
+            self.assertEqual(result['data'], [{'FID':1}])
+            sql = execute.call_args.args[1]
+            self.assertIn('TOP 100', sql)
+            self.assertIn('[dbo].[T_SAL_ORDER]', sql)
+            self.assertNotIn('OTHER_TABLE', sql)
+            execute.reset_mock()
+            with self.assertRaises(SalesAccessDenied):
+                exec_sql(SimpleNamespace(id=1), 'SELECT * FROM T_SAL_ORDER')
+            execute.assert_not_called()
+
+    def test_preview_rejects_nonadmin_disabled_admin_and_foreign_table(self):
+        from fastapi import HTTPException
+        from apps.datasource.crud.datasource import preview
+        from apps.datasource.models.datasource import CoreTable
+        data = self.preview_fixture()
+        with Session(self.engine) as session, patch('apps.db.db._exec_sql_impl') as execute:
+            with self.assertRaises(SalesAccessDenied):
+                preview(session, SimpleNamespace(id=21, oid=1, isAdmin=True), 1, data)
+            session.exec(update(CoreTable).where(CoreTable.id == 10).values(ds_id=2))
+            session.commit()
+            with self.assertRaises(HTTPException) as error:
+                preview(session, SimpleNamespace(id=1, oid=1), 1, data)
+            self.assertEqual(error.exception.status_code, 404)
+            session.exec(update(UserModel).where(UserModel.id == 1).values(status=0))
+            session.commit()
+            with self.assertRaises(HTTPException) as error:
+                preview(session, SimpleNamespace(id=1, oid=1), 1, data)
+            self.assertEqual(error.exception.status_code, 403)
+            execute.assert_not_called()
+
+    def test_preview_route_reports_denial_as_403_without_connection_probe(self):
+        import asyncio
+        from fastapi import HTTPException
+        from apps.datasource.api.datasource import preview_data
+        with patch('apps.datasource.api.datasource.preview', side_effect=SalesAccessDenied('denied')), \
+                patch('apps.datasource.api.datasource.check_status') as probe:
+            with self.assertRaises(HTTPException) as error:
+                asyncio.run(preview_data.__wrapped__(session=Mock(), trans=Mock(),
+                    current_user=self.user, data=Mock(), id=1))
+            self.assertEqual(error.exception.status_code, 403)
+            self.assertEqual(error.exception.detail, 'denied')
+            probe.assert_not_called()
+
     def context(self):
         with Session(self.engine) as s:
             return guards.web_context(s, self.user, s.get(Chat, 70), allow_bind=True)
+
+    def test_history_status_explains_revocation_without_exposing_hidden_records(self):
+        self.context()
+        response = self.client.get('/chat/list-with-status')
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()['has_restricted_history'])
+        self.assertEqual(len(response.json()['items']), 1)
+        self.policy.save('alice', dict(self.values, organizations=[100156]), 1, 1)
+        key = self.policy.history_notice_key(21, 1)
+        self.assertEqual(self.client.get('/chat/list-with-status').json(),
+                         {'items': [], 'has_restricted_history': True, 'history_notice_key': key})
+        self.policy.save('alice', dict(self.values, organizations=[100156]), 2, 1)
+        self.assertEqual(self.policy.history_notice_key(21, 1), key)
+        self.policy.save('alice', dict(self.values, organizations=[100101]), 2, 1)
+        self.assertNotEqual(self.client.get('/chat/list-with-status').json()['history_notice_key'], key)
+        self.assertNotEqual(self.policy.history_notice_key(21, 2), key)
+        self.assertEqual(self.client.get('/chat/list').json(), [])
+        self.assertEqual(self.client.get('/chat/70').status_code, 403)
+        with Session(self.engine) as session:
+            self.assertIsNotNone(session.get(Chat, 70))
+            self.assertIsNotNone(session.get(ChatRecord, 71))
+        self.user = SimpleNamespace(id=1, oid=1, language='zh-CN')
+        self.assertEqual(self.client.get('/chat/list-with-status').json(),
+                         {'items': [], 'has_restricted_history': False, 'history_notice_key': None})
 
     def test_management_requires_admin_including_direct_api_calls(self):
         self.assertEqual(self.client.get('/sales-access').status_code, 403)
@@ -120,11 +360,11 @@ class UnifiedWebTests(unittest.TestCase):
         ctx.validate(1)
         ds = SimpleNamespace(id=1)
         with patch('apps.db.db._exec_sql_impl', return_value={'data': []}) as driver:
-            exec_sql(ds, 'SELECT org_id, split_amount FROM wecom_sales_split', sales_context=ctx)
+            exec_sql(ds, 'SELECT F_ND_SPLITAMTLC FROM ND_T_OrderSplitEntry', sales_context=ctx)
             self.assertIn('e.F_UIGP_ORGID IN (100153)', driver.call_args.args[1])
             with self.assertRaises(SalesAccessDenied): exec_sql(ds, 'SELECT * FROM dbo.T_SAL_ORDER')
             with self.assertRaises(SalesAccessDenied):
-                exec_sql(ds, 'SELECT * FROM dbo.T_SAL_ORDER', sales_context=ctx)
+                exec_sql(ds, 'SELECT * FROM other.dbo.T_SAL_ORDER', sales_context=ctx)
             self.assertEqual(driver.call_count, 1)
 
     def test_stored_record_access_checked_and_revoked(self):
@@ -138,6 +378,91 @@ class UnifiedWebTests(unittest.TestCase):
                      '/chat/record/71/log', '/chat/record/71/usage'):
             self.assertEqual(self.client.get(path).status_code, 403, path)
         self.assertEqual(self.client.get('/chat/list').json(), [])
+
+    def test_usage_returns_stage_timings_without_prompt_content(self):
+        from datetime import datetime, timedelta
+        from apps.chat.models.chat_model import OperationEnum
+        self.context()
+        start = datetime(2026, 10, 13)
+        with Session(self.engine) as session:
+            session.add(ChatLog(id=900, pid=71, operate=OperationEnum.GENERATE_SQL,
+                                start_time=start, finish_time=start + timedelta(seconds=12),
+                                messages=[{'content': 'private prompt'}], token_usage={'total_tokens': 20}))
+            session.add(ChatLog(id=901, pid=71, operate=OperationEnum.EXECUTE_SQL,
+                                start_time=start + timedelta(seconds=12),
+                                finish_time=start + timedelta(seconds=12.394)))
+            session.commit()
+        response = self.client.get('/chat/record/71/usage')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['stage_durations'], {'sql': 12, 'query': 0.39})
+        self.assertEqual(response.json()['steps'], [])
+        self.assertNotIn('private prompt', response.text)
+
+    def test_analysis_predict_allowed_with_current_scope_and_saved_result(self):
+        self.context()
+        with self.engine.begin() as db:
+            db.execute(update(ChatRecord).where(ChatRecord.id == 71).values(
+                chart='{"type":"table"}', question='本机构销售业绩'))
+        for action in ('analysis', 'predict'):
+            service = Mock()
+            service.await_result.return_value = iter(['data:{"type":"' + action + '_finish"}\n\n'])
+            with patch('apps.chat.api.chat.LLMService.create', new=AsyncMock(return_value=service)) as create:
+                response = self.client.post(f'/chat/record/71/{action}')
+            self.assertIn(action + '_finish', response.text)
+            context = create.call_args.args[2]._sales_context
+            self.assertEqual(context.chat_id, 70)
+            self.assertEqual(context.scope.org_ids, (100153,))
+            base = service.run_analysis_or_predict_task_async.call_args.args[2]
+            self.assertEqual(base.id, 71)
+            self.assertEqual(base.data, '{"fields":["org_id"],"data":[{"org_id":100153}]}')
+
+    def test_analysis_predict_denied_before_model_when_scope_changes(self):
+        self.context()
+        self.policy.save('alice', dict(self.values, organizations=[100101]), 1, 1)
+        with patch('apps.chat.api.chat.LLMService.create', new=AsyncMock()) as create:
+            for action in ('analysis', 'predict'):
+                response = self.client.post(f'/chat/record/71/{action}')
+                self.assertIn('"type":"error"', response.text)
+            create.assert_not_called()
+
+    def test_analysis_predict_rejects_unbound_foreign_and_wrong_datasource_records(self):
+        with patch('apps.chat.api.chat.LLMService.create', new=AsyncMock()) as create:
+            for action in ('analysis', 'predict'):
+                self.assertIn('"type":"error"', self.client.post(f'/chat/record/71/{action}').text)
+            self.context()
+            with self.engine.begin() as db:
+                db.execute(update(ChatRecord).where(ChatRecord.id == 71).values(datasource=2))
+            self.assertIn('"type":"error"', self.client.post('/chat/record/71/analysis').text)
+            with self.engine.begin() as db:
+                db.execute(update(Chat).where(Chat.id == 70).values(create_by=1))
+            self.assertIn('"type":"error"', self.client.post('/chat/record/71/predict').text)
+            create.assert_not_called()
+
+    def test_analysis_predict_worker_checks_scope_before_reading_data(self):
+        from apps.chat.task.llm import LLMService
+        service = LLMService.__new__(LLMService)
+        service.sales_context = self.context()
+        service.record = SimpleNamespace(datasource=1)
+        service.save_error = Mock()
+        self.policy.save('alice', dict(self.values, organizations=[100101]), 1, 1)
+        with patch('apps.chat.task.llm.get_chat_chart_data') as data:
+            for generate in (service.generate_analysis, service.generate_predict):
+                with self.assertRaises(SalesAccessDenied): list(generate(Mock()))
+            data.assert_not_called()
+
+    def test_analysis_predict_delivery_rechecks_revoked_scope(self):
+        from apps.chat.task.llm import LLMService
+        service = LLMService.__new__(LLMService)
+        service.sales_context = self.context()
+        service.ds = SimpleNamespace(id=1)
+        service.is_running = Mock(return_value=False)
+        for action in ('analysis', 'predict'):
+            service.chunk_list = ['data:{"type":"' + action + '-result","content":"private result"}\n\n']
+            if action == 'analysis':
+                self.policy.save('alice', dict(self.values, organizations=[100101]), 1, 1)
+            result = ''.join(service.await_result())
+            self.assertNotIn('private result', result)
+            self.assertIn('sales_scope_changed', result)
 
     def test_account_disabled_or_workspace_removed_denies_existing_context(self):
         ctx = self.context()
@@ -271,7 +596,7 @@ class UnifiedWebTests(unittest.TestCase):
         rows = [dict(employee_id=1, employee_name='Tanya Chen', org_id=100156)]
         with patch('apps.sales.employees.load_directory', return_value=rows), patch('apps.db.db._exec_sql_impl') as execute:
             with self.assertRaises(SalesAccessDenied) as caught:
-                exec_sql(SimpleNamespace(id=1), "SELECT COALESCE(SUM(split_amount),0) FROM wecom_sales_split WHERE employee_name='Tanya Chen'", sales_context=self.context())
+                exec_sql(SimpleNamespace(id=1), "SELECT COUNT(*) FROM T_HR_EMPINFO WHERE F_SHXI_TEXT_QTR='Tanya Chen'", sales_context=self.context())
             self.assertEqual(caught.exception.code, 'sales_employee_denied')
             execute.assert_not_called()
 

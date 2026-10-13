@@ -206,3 +206,6 @@ sqlbot-xpack
 /deploy/server/config/
 /deploy/server/backups/
 /deploy/server/runtime/
+
+/.runtime/
+/frontend/dist-*/

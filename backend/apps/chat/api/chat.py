@@ -38,6 +38,11 @@ async def chats(session: SessionDep, current_user: CurrentUser):
     return list_chats(session, current_user)
 
 
+@router.get("/list-with-status", summary="获取对话列表及历史访问提示")
+async def chats_with_status(session: SessionDep, current_user: CurrentUser):
+    return list_chats(session, current_user, include_status=True)
+
+
 @router.get("/{chart_id}", response_model=ChatInfo, summary=f"{PLACEHOLDER_PREFIX}get_chat")
 async def get_chat(session: SessionDep, current_user: CurrentUser, chart_id: int, current_assistant: CurrentAssistant,
                    trans: Trans):
@@ -420,8 +425,7 @@ async def analysis_or_predict_question(session: SessionDep, current_user: Curren
 async def analysis_or_predict(session: SessionDep, current_user: CurrentUser, chat_record_id: int, action_type: str,
                               current_assistant: CurrentAssistant, in_chat: bool = True, stream: bool = True):
     try:
-        if guard_record(session, current_user, chat_record_id):
-            raise SalesAccessDenied('销售组织权限模式暂不支持独立分析或预测，请直接提出新问题')
+        scope_context = guard_record(session, current_user, chat_record_id)
         if action_type != 'analysis' and action_type != 'predict':
             raise Exception(f"Type {action_type} Not Found")
         record: ChatRecord | None = None
@@ -440,6 +444,9 @@ async def analysis_or_predict(session: SessionDep, current_user: CurrentUser, ch
         if not record:
             raise Exception(f"Chat record with id {chat_record_id} not found")
 
+        if scope_context:
+            scope_context.validate(record.datasource)
+
         chat = session.get(Chat, record.chat_id)
         if not chat:
             raise Exception(f"Chat with id {chat.id} not found")
@@ -453,6 +460,7 @@ async def analysis_or_predict(session: SessionDep, current_user: CurrentUser, ch
                 f"Chat record with id {chat_record_id} has not generated chart, do not support to analyze it")
 
         request_question = ChatQuestion(chat_id=record.chat_id, question=record.question)
+        request_question._sales_context = scope_context
 
         llm_service = await LLMService.create(session, current_user, request_question, current_assistant)
         llm_service.run_analysis_or_predict_task_async(session, action_type, record, in_chat, stream)

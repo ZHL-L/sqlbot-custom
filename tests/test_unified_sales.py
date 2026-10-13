@@ -35,7 +35,7 @@ class UnifiedPolicyTests(unittest.TestCase):
 
     def test_same_person_same_scope_and_compiled_sql(self):
         self.assertEqual(self.web(), self.robot())
-        sql = 'SELECT org_id, SUM(split_amount) FROM wecom_sales_split GROUP BY org_id'
+        sql = 'SELECT F_UIGP_ORGID, COUNT(*) FROM T_HR_EMPINFO GROUP BY F_UIGP_ORGID'
         self.assertEqual(compile_scoped_sql(sql, self.web()), compile_scoped_sql(sql, self.robot()))
         self.assertIn('100101, 100103', compile_scoped_sql(sql, self.web()))
 

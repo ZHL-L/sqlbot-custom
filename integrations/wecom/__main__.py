@@ -6,7 +6,7 @@ import sys
 
 from .config import Config, ROOT
 from .diagnostics import error_message
-from .identity import IdentityError, IdentityResolver
+from .identity import IdentityError, IdentityResolver, identity_hint
 from .mcp_client import SQLBot
 from .state import State, single_instance
 
@@ -166,8 +166,8 @@ def main():
         LOG.info("机器人接入已停止")
         return 0
     except IdentityError as exc:
-        LOG.error("身份转换检查失败：reason=%s errcode=%s；请检查企业 ID、自建应用 Secret、可信 IP 和成员可见范围。",
-                  exc.reason, exc.code)
+        LOG.error("身份转换检查失败：reason=%s errcode=%s；%s",
+                  exc.reason, exc.code, identity_hint(exc))
         return 1
     except ValueError as exc:
         print(str(exc), file=sys.stderr)

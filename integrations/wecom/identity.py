@@ -17,6 +17,18 @@ class IdentityError(Exception):
         super().__init__(reason + (f" (errcode={self.code})" if self.code is not None else ""))
 
 
+def identity_hint(error):
+    """Fixed diagnostic text only: never expose the API's free-form error message."""
+    if error.code == 60020:
+        return "企微拒绝了当前出口 IP，请管理员检查机器人使用的自建应用的企业可信 IP 配置。"
+    return {
+        "missing_configuration": "请管理员补全企业 ID 和自建应用 Secret 配置。",
+        "member_not_convertible": "未能匹配通讯录成员，请管理员核对成员身份及自建应用的可见范围。",
+        "network_or_response": "访问企微身份接口失败，请管理员检查网络连接和接口响应。",
+        "timeout": "企微身份核验超时，请稍后重试；持续失败请管理员检查网络。",
+    }.get(error.reason, "请管理员根据错误码检查自建应用凭证、接口权限和成员可见范围。")
+
+
 class IdentityResolver:
     def __init__(self, config, *, transport=None):
         self.config = config

@@ -28,11 +28,11 @@ export default defineConfig(({ mode }) => {
         svgo: false,
         defaultImport: 'component', // or 'raw'
       }),
-      legacy({
+      ...(process.env.SQLBOT_MODERN_BUILD === '1' ? [] : [legacy({
         targets: ['Chrome >= 81'],
         polyfills: true,
         modernPolyfills: true,
-      }),
+      })]),
     ],
     resolve: {
       alias: {
@@ -47,6 +47,8 @@ export default defineConfig(({ mode }) => {
       },
     },
     build: {
+      // Bound memory usage when compressing the legacy browser bundles.
+      terserOptions: { maxWorkers: 1 },
       target: 'chrome81',
       chunkSizeWarningLimit: 2000,
       rollupOptions: {

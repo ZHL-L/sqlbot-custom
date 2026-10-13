@@ -2,6 +2,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -140,6 +141,22 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("身份核验未完成", client.replies[-1][2])
             self.assertNotIn("private", str(logs.output))
             state.close()
+
+    async def test_trusted_ip_failure_is_actionable_without_exposing_api_details(self):
+        with tempfile.TemporaryDirectory() as directory, closing(State(
+                Path(directory) / "state.db", self.cfg.namespace)) as state:
+            cfg = replace(self.cfg, state_path=Path(directory) / "state.db")
+            client, sql = Client(), FakeSQLBot()
+            bridge = Bridge(cfg, state, sql, client, identity=self.resolver)
+            self.response = {"errcode": 60020, "errmsg": "token-private app-secret-private"}
+            with self.assertLogs("sqlbot.wecom", level="INFO") as logs:
+                await bridge.handle(frame(user="encrypted-alice"))
+            self.assertEqual(sql.calls, [])
+            self.assertIn("企业可信 IP", client.replies[-1][2])
+            self.assertIn("60020", client.replies[-1][2])
+            self.assertIn("message_received", str(logs.output))
+            self.assertNotIn("query_started", str(logs.output))
+            self.assertNotIn("private", str(logs.output) + str(client.replies))
 
     def test_configuration_required_secrets_hidden_and_context_isolation(self):
         values = {"WECOM_BOT_ID": "bot", "WECOM_BOT_SECRET": "secret", "WECOM_ALLOWED_USERS": "alice",

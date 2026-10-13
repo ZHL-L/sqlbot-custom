@@ -63,5 +63,12 @@ class EmployeeScopeTests(unittest.TestCase):
                     "SELECT COALESCE(SUM(split_amount),0) FROM wecom_sales_split WHERE employee_name='Emily Yu'"):
             check_employee_sql(sql, self.scope, None)
 
+    def test_real_employee_columns_and_split_ids_are_checked(self):
+        for sql in ("SELECT * FROM T_HR_EMPINFO e WHERE e.F_SHXI_TEXT_QTR=N'Tanya Chen'",
+                    "SELECT * FROM T_HR_EMPINFO e WHERE e.FID=1",
+                    "SELECT * FROM ND_T_OrderSplitEntry s WHERE s.F_ND_SPLITEMPID=1"):
+            self.assert_denied(lambda: check_employee_sql(sql, self.scope, None))
+        check_employee_sql('SELECT * FROM T_SAL_ORDER h WHERE h.FID=1', self.scope, None)
+
 
 if __name__ == '__main__': unittest.main()

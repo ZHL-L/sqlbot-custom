@@ -291,6 +291,13 @@
     "chart_selected": "已选{0}"
   },
   "qa": {
+    "query_progress": {
+      "prepare": "准备查询", "sql": "生成与校验 SQL", "query": "查询数据库", "chart": "生成展示结果",
+      "running_prepare": "正在准备查询", "running_sql": "正在生成与校验 SQL", "running_query": "正在查询数据库", "running_chart": "正在生成展示结果",
+      "complete": "查询已完成", "error": "查询未完成", "stopped": "已停止等待", "stages": "问数处理阶段",
+      "waited": "已等待 {seconds} 秒", "timing_note": "阶段耗时来自执行日志，不含部分排队、传输及保存时间；— 表示未记录。",
+      "request_failed": "问数请求未成功，请稍后重试。", "interrupted": "连接已中断，本次查询未确认完成，请重试。", "result_failed": "结果数据加载失败，请刷新后查看。"
+    },
     "retrieve_error": "暂无内容",
     "retrieve_again": "重新获取",
     "recently": "最近",

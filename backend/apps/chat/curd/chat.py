@@ -22,6 +22,7 @@ from common.utils.data_format import DataFormat
 from common.utils.utils import extract_nested_json, SQLBotLogUtil
 from apps.sales.guards import web_context, guard_record, deny_raw_sales
 from apps.sales.policy import get_policy
+from apps.chat.progress import stage_durations
 from apps.mcp.sales_access import SalesAccessDenied
 
 
@@ -44,7 +45,7 @@ def get_chat(session: SessionDep, chat_id: int) -> Chat:
     return chat
 
 
-def list_chats(session: SessionDep, current_user: CurrentUser) -> List[ChatItem]:
+def list_chats(session: SessionDep, current_user: CurrentUser, *, include_status=False):
     oid = current_user.oid if current_user.oid is not None else 1
     # 子查询：获取每个chat对应的最新chat_record的create_time
     latest_record_subq = (
@@ -65,14 +66,21 @@ def list_chats(session: SessionDep, current_user: CurrentUser) -> List[ChatItem]
         .all()
     )
     chart_list = []
+    has_restricted_history = False
     for chat, latest_record_time in results:
         try:
             web_context(session, current_user, chat)
         except SalesAccessDenied:
+            has_restricted_history = True
             continue
         item = ChatItem(**chat.model_dump())
         item.latest_record_time = latest_record_time
         chart_list.append(item)
+    if include_status:
+        # Do not expose restricted titles, IDs, questions, or result data.
+        return {'items': chart_list, 'has_restricted_history': has_restricted_history,
+                'history_notice_key': get_policy().history_notice_key(current_user.id, oid)
+                if has_restricted_history else None}
     return chart_list
 
 
@@ -715,7 +723,8 @@ def get_chat_log_history(session: SessionDep, chat_record_id: int, current_user:
         finish_time=chat_record.finish_time,  # 使用ChatRecord的finish_time
         duration=total_duration,
         total_tokens=total_tokens,
-        steps=steps
+        steps=steps,
+        stage_durations=stage_durations(chat_logs),
     )
 
     return chat_log_history

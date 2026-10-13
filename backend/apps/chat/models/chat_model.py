@@ -235,6 +235,7 @@ class ChatLogHistory(BaseModel):
     duration: Optional[float] = None  # 耗时字段（单位：秒）
     total_tokens: Optional[int] = None  # token总消耗
     steps: List[ChatLogHistoryItem | dict] = []
+    stage_durations: dict[str, float] = Field(default_factory=dict)
 
 
 class AiModelQuestion(BaseModel):

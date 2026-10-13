@@ -9,7 +9,8 @@ WORKDIR /build
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
-RUN npm run build
+ARG SQLBOT_MODERN_BUILD=1
+RUN SQLBOT_MODERN_BUILD=${SQLBOT_MODERN_BUILD} npm run build
 
 FROM ${BUILD_BASE} AS backend
 WORKDIR /opt/sqlbot/app

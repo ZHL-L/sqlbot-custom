@@ -30,8 +30,8 @@ class SalesNoticeTests(unittest.TestCase):
 
     def test_unrecognized_wording_still_cannot_escape_sql_scope(self):
         check_question_scope('查询所有地区', self.scope)
-        sql = compile_scoped_sql('SELECT * FROM wecom_sales_split WHERE org_id=100156', self.scope)
-        self.assertIn('e.F_UIGP_ORGID IN (100101, 100103)', sql)
+        sql = compile_scoped_sql('SELECT * FROM T_HR_EMPINFO WHERE F_UIGP_ORGID=100156', self.scope)
+        self.assertIn('r.F_UIGP_ORGID IN (100101, 100103)', sql)
 
     def test_rejected_sql_is_not_reported_as_missing_permission(self):
         with self.assertRaises(SalesQueryRejected) as caught:

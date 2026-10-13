@@ -51,6 +51,7 @@ export class ChatRecord {
   finish?: boolean = false
   error?: string
   run_time: number = 0
+  stage_durations?: Partial<Record<'prepare' | 'sql' | 'query' | 'chart', number>>
   first_chat: boolean = false
   recommended_question?: string
   analysis_record_id?: number
@@ -352,6 +353,7 @@ export class ChatLogHistoryItem {
 }
 
 export class ChatLogHistory {
+  stage_durations?: Partial<Record<'prepare' | 'sql' | 'query' | 'chart', number>>
   start_time?: Date | string
   finish_time?: Date | string
   duration?: number | undefined
@@ -444,16 +446,21 @@ export const chatApi = {
     if (!data) {
       return undefined
     }
-    return new ChatLogHistory(
+    const history = new ChatLogHistory(
       data.start_time,
       data.finish_time,
       data.duration,
       data.total_tokens,
       toChatLogHistoryItemList(data.steps)
     )
+    history.stage_durations = data.stage_durations
+    return history
   },
   list: (): Promise<Array<ChatInfo>> => {
     return request.get('/chat/list')
+  },
+  listWithStatus: (): Promise<{ items: Array<ChatInfo>; has_restricted_history: boolean; history_notice_key: string | null }> => {
+    return request.get('/chat/list-with-status')
   },
   get: (id: number): Promise<ChatInfo> => {
     return request.get(`/chat/${id}`)

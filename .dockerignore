@@ -32,3 +32,6 @@ playwright-report
 *.log
 *.tar
 *.zip
+
+.runtime
+frontend/dist-*

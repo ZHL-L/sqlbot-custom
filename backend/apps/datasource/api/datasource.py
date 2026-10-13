@@ -16,6 +16,7 @@ from psycopg2 import sql
 from sqlalchemy import and_
 
 from apps.db.db import get_schema
+from apps.mcp.sales_access import SalesAccessDenied
 from apps.db.engine import get_engine_conn
 from apps.swagger.i18n import PLACEHOLDER_PREFIX
 from apps.system.schemas.permission import SqlbotPermission, require_permissions
@@ -234,6 +235,10 @@ async def preview_data(session: SessionDep, trans: Trans, current_user: CurrentU
     def inner():
         try:
             return preview(session, current_user, id, data)
+        except SalesAccessDenied as e:
+            raise HTTPException(status_code=403, detail=str(e)) from e
+        except HTTPException:
+            raise
         except Exception as e:
             ds = session.query(CoreDatasource).filter(CoreDatasource.id == id).first()
             # check ds status

@@ -44,7 +44,7 @@ class SalesScope:
     def fingerprint(self):
         # A different principal, datasource, scope or enforcement version must
         # never inherit a previous conversation containing broader results.
-        value = ["sales-split-v1", self.userid, self.datasource_id, self.org_ids, self.revision]
+        value = ["sales-real-tables-v2", self.userid, self.datasource_id, self.org_ids, self.revision]
         return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode()).hexdigest()
 
 

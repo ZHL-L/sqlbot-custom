@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
+from hashlib import sha256
 
 from sqlalchemy import select, insert, update
 from sqlalchemy.exc import IntegrityError
@@ -31,6 +32,14 @@ class SalesPolicy:
     def list_members(self):
         with self.engine.connect() as db:
             return [dict(r) for r in db.execute(select(members).order_by(members.c.userid)).mappings()]
+
+    def history_notice_key(self, web_user_id, workspace_id):
+        with self.engine.connect() as db:
+            row = db.execute(select(members.c.userid, members.c.revision).where(
+                members.c.web_user_id == web_user_id)).first()
+        # Opaque UI version, never an authorization credential.
+        value = (web_user_id, workspace_id, tuple(row) if row else None)
+        return sha256(repr(value).encode()).hexdigest()
 
     def authorize(self, datasource_id, *, userid=None, web_user_id=None, channel):
         if not self.protects(datasource_id) or channel not in ('web', 'wecom'):

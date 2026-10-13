@@ -291,6 +291,13 @@
     "chart_selected": "{0}개 선택됨"
   },
   "qa": {
+    "query_progress": {
+      "prepare": "쿼리 준비", "sql": "SQL 생성 및 검증", "query": "데이터베이스 조회", "chart": "결과 준비",
+      "running_prepare": "쿼리 준비 중", "running_sql": "SQL 생성 및 검증 중", "running_query": "데이터베이스 조회 중", "running_chart": "결과 준비 중",
+      "complete": "쿼리 완료", "error": "쿼리 미완료", "stopped": "대기 중지됨", "stages": "쿼리 처리 단계",
+      "waited": "{seconds}초 대기 중", "timing_note": "단계별 시간은 실행 로그 기준이며 일부 대기, 전송 및 저장 시간은 제외됩니다. —는 기록 없음을 뜻합니다.",
+      "request_failed": "쿼리 요청에 실패했습니다. 다시 시도하세요.", "interrupted": "완료 확인 전에 연결이 끊어졌습니다. 다시 시도하세요.", "result_failed": "결과를 불러오지 못했습니다. 새로고침하세요."
+    },
     "retrieve_error": "콘텐츠 없음",
     "retrieve_again": "다시 가져오기",
     "recently": "최근",
