@@ -22,6 +22,7 @@
         :in-popover="!chatListSideBarShow"
         :app-name="customName"
         :has-restricted-history="hasRestrictedHistory"
+          :history-notice-acknowledged="historyNoticeAcknowledged"
         @dismiss-history-notice="dismissHistoryNotice"
         @go-empty="goEmpty"
         @on-chat-created="onChatCreated"
@@ -63,6 +64,7 @@
           :in-popover="!chatListSideBarShow"
           :app-name="customName"
           :has-restricted-history="hasRestrictedHistory"
+          :history-notice-acknowledged="historyNoticeAcknowledged"
         @dismiss-history-notice="dismissHistoryNotice"
           @go-empty="goEmpty"
           @on-chat-created="onChatCreated"
@@ -90,6 +92,7 @@
           v-model:loading="loading"
           :app-name="customName"
           :has-restricted-history="hasRestrictedHistory"
+          :history-notice-acknowledged="historyNoticeAcknowledged"
         @dismiss-history-notice="dismissHistoryNotice"
           :in-popover="false"
           @go-empty="goEmpty"
@@ -552,11 +555,16 @@ const scrollToBottom = debounce(() => {
 const loading = ref<boolean>(false)
 const chatList = ref<Array<ChatInfo>>([])
 const hasRestrictedHistory = ref(false)
+const historyNoticeAcknowledged = ref(false)
 const historyNoticeKey = ref<string | null>(null)
-function dismissHistoryNotice() {
-  hasRestrictedHistory.value = false
-  if (historyNoticeKey.value) {
-    try { localStorage.setItem(`sqlbot:history-notice:${historyNoticeKey.value}`, 'dismissed') } catch { /* Storage may be disabled. */ }
+async function dismissHistoryNotice() {
+  if (!historyNoticeKey.value) return
+  const key = historyNoticeKey.value
+  try {
+    await chatApi.acknowledgeHistoryNotice(key)
+    if (historyNoticeKey.value === key) historyNoticeAcknowledged.value = true
+  } catch {
+    ElMessage.error('确认未保存，请稍后重试')
   }
 }
 const appearanceStore = useAppearanceStoreWithOut()
@@ -700,11 +708,8 @@ function getChatList(callback?: () => void) {
     .listWithStatus()
     .then((res) => {
       historyNoticeKey.value = res.history_notice_key
-      let dismissed = false
-      if (res.history_notice_key) {
-        try { dismissed = localStorage.getItem(`sqlbot:history-notice:${res.history_notice_key}`) === 'dismissed' } catch { /* Keep the notice visible. */ }
-      }
-      hasRestrictedHistory.value = res.has_restricted_history && !dismissed
+      historyNoticeAcknowledged.value = !!res.history_notice_acknowledged
+      hasRestrictedHistory.value = res.has_restricted_history
       chatList.value = chatApi.toChatInfoList(res.items)
     })
     .finally(() => {
@@ -850,6 +855,25 @@ const sendMessage = async (
     }, 300)
   }
   await assistantPrepareSend()
+  if (isCompletePage.value && currentChatId.value && !regenerate_record_id) {
+    try {
+      const prepared = await chatApi.prepareQuestion(currentChatId.value)
+      if (prepared.renewed) {
+        const fresh = chatApi.toChatInfo(await chatApi.get(prepared.chat_id as any))
+        if (!fresh) throw new Error('新对话未创建成功')
+        currentChat.value = fresh
+        currentChatId.value = fresh.id
+        getChatList()
+        ElMessage.info('权限已更新，已在当前授权范围内开启新对话')
+      }
+    } catch {
+      loading.value = false
+      isTyping.value = false
+      clearInterval(scrollTime)
+      ElMessage.error('暂时无法开始查询，请确认当前账号仍有问数权限')
+      return
+    }
+  }
   const currentRecord = new ChatRecord()
   currentRecord.create_time = new Date()
   currentRecord.chat_id = currentChatId.value

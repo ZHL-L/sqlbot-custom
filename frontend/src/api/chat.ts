@@ -459,7 +459,9 @@ export const chatApi = {
   list: (): Promise<Array<ChatInfo>> => {
     return request.get('/chat/list')
   },
-  listWithStatus: (): Promise<{ items: Array<ChatInfo>; has_restricted_history: boolean; history_notice_key: string | null }> => {
+  prepareQuestion: (id: number) => request.post(`/chat/${id}/prepare-question`) as Promise<{ chat_id: string; renewed: boolean }>,
+  acknowledgeHistoryNotice: (key: string) => request.post('/chat/history-notice/acknowledge', { key }),
+  listWithStatus: (): Promise<{ items: Array<ChatInfo>; has_restricted_history: boolean; history_notice_key: string | null; history_notice_acknowledged: boolean }> => {
     return request.get('/chat/list-with-status')
   },
   get: (id: number): Promise<ChatInfo> => {

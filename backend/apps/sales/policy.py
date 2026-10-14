@@ -3,12 +3,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import uuid4
 from hashlib import sha256
+from contextlib import nullcontext
 
 from sqlalchemy import select, insert, update
 from sqlalchemy.exc import IntegrityError
 
 from apps.mcp.sales_access import SalesAccessDenied, SalesScope
-from .tables import config, members, bindings, audit, ORGANIZATIONS
+from .tables import config, members, bindings, audit, ORGANIZATIONS, notice_receipts
 
 
 class PolicyConflict(Exception):
@@ -35,11 +36,27 @@ class SalesPolicy:
 
     def history_notice_key(self, web_user_id, workspace_id):
         with self.engine.connect() as db:
-            row = db.execute(select(members.c.userid, members.c.revision).where(
+            row = db.execute(select(members.c.userid, members.c.scope_revision, members.c.revision).where(
                 members.c.web_user_id == web_user_id)).first()
         # Opaque UI version, never an authorization credential.
-        value = (web_user_id, workspace_id, tuple(row) if row else None)
+        value = (web_user_id, workspace_id, (row[0], row[1] if row[1] is not None else row[2]) if row else None)
         return sha256(repr(value).encode()).hexdigest()
+
+    def notice_acknowledged(self, user_id, workspace_id, key):
+        with self.engine.connect() as db:
+            return db.execute(select(notice_receipts.c.notice_key).where(
+                notice_receipts.c.user_id == user_id, notice_receipts.c.workspace_id == workspace_id,
+                notice_receipts.c.notice_key == key)).first() is not None
+
+    def acknowledge_notice(self, user_id, workspace_id, key):
+        if key != self.history_notice_key(user_id, workspace_id):
+            raise PolicyConflict('权限已变化，请刷新后确认')
+        try:
+            with self.engine.begin() as db:
+                db.execute(insert(notice_receipts).values(user_id=user_id, workspace_id=workspace_id, notice_key=key))
+        except IntegrityError:
+            if not self.notice_acknowledged(user_id, workspace_id, key):
+                raise
 
     def authorize(self, datasource_id, *, userid=None, web_user_id=None, channel):
         if not self.protects(datasource_id) or channel not in ('web', 'wecom'):
@@ -53,9 +70,9 @@ class SalesPolicy:
             raise SalesAccessDenied('当前账号未获准查询销售组织，请管理员在销售组织权限页面配置')
         orgs = row['organizations']
         return SalesScope(row['userid'], int(datasource_id),
-                          None if orgs == 'all' else tuple(sorted(orgs)), row['revision'])
+                          None if orgs == 'all' else tuple(sorted(orgs)), row['scope_revision'] if row['scope_revision'] is not None else row['revision'])
 
-    def save(self, userid, values, expected_revision, actor):
+    def save(self, userid, values, expected_revision, actor, *, connection=None):
         if (not userid or userid != userid.strip() or len(userid) > 256 or '*' in userid
                 or any(ord(c) < 32 for c in userid)):
             raise ValueError('请填写准确的通讯录 userid')
@@ -68,13 +85,16 @@ class SalesPolicy:
         if values['web_enabled'] and values.get('web_user_id') is None:
             raise ValueError('启用网页入口前请绑定网页账号')
         try:
-            with self.engine.begin() as db:
+            with (nullcontext(connection) if connection is not None else self.engine.begin()) as db:
                 old = db.execute(select(members).where(members.c.userid == userid).with_for_update()).mappings().first()
                 if (old['revision'] if old else 0) != expected_revision:
                     raise PolicyConflict('其他管理员已修改此成员，请刷新后重试')
                 if old and all(old[key] == value for key, value in values.items()):
                     return dict(old)  # Saving an unchanged form must not revoke ongoing chats.
                 new = dict(values, userid=userid, revision=expected_revision + 1)
+                previous_scope = (old['scope_revision'] if old['scope_revision'] is not None else old['revision']) if old else 0
+                access_changed = not old or any(old[key] != value for key, value in values.items() if key != 'name')
+                new['scope_revision'] = previous_scope + 1 if access_changed else previous_scope
                 if old:
                     db.execute(update(members).where(members.c.userid == userid).values(**new))
                 else:
@@ -105,7 +125,7 @@ class SalesPolicy:
         latest = self.authorize(scope.datasource_id, userid=scope.userid, channel='wecom')
         with self.engine.connect() as db:
             row = db.execute(select(members).where(members.c.userid == scope.userid)).mappings().one()
-        if latest != scope or row['revision'] != scope.revision:
+        if latest != scope:
             raise SalesAccessDenied('销售组织权限已变更，请新建对话', code='sales_scope_changed')
         return row['web_user_id'] if row['web_user_id'] is not None else service_user
 

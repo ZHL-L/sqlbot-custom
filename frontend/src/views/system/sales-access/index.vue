@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus-secondary'
+import { ElMessage, ElMessageBox } from 'element-plus-secondary'
 import { request } from '@/utils/request'
 
 interface Member {
@@ -93,6 +93,37 @@ async function showAudit() {
     auditVisible.value = true
   } catch (e) { ElMessage.error(String(messageOf(e))) }
 }
+const importInput = ref<HTMLInputElement>()
+async function exportAccess() {
+  try {
+    const data = await request.get('/sales-access/export')
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'sqlbot-sales-access.json'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (e) { ElMessage.error(String(messageOf(e))) }
+}
+async function importAccess(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || saving.value) return
+  saving.value = true
+  try {
+    if (file.size > 2 * 1024 * 1024) throw new Error('文件不能超过 2 MB')
+    const data = JSON.parse(await file.text())
+    delete data.preview_key
+    const preview: any = await request.post('/sales-access/import/preview', data)
+    await ElMessageBox.confirm(`将新增 ${preview.added} 位、更新 ${preview.updated} 位成员。按企微 userid 匹配成员、网页账号名称匹配绑定；文件外的成员保持原样。更新授权会立即生效。`, '确认导入权限', { confirmButtonText: '导入', cancelButtonText: '取消' })
+    await request.post('/sales-access/import', { ...data, preview_key: preview.preview_key })
+    ElMessage.success('权限已导入，无需重启')
+    await load()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(String(messageOf(e)))
+  } finally { saving.value = false }
+}
 onMounted(load)
 </script>
 
@@ -101,6 +132,9 @@ onMounted(load)
     <header>
       <div><h2>销售组织权限</h2><p>绑定成员的网页账号与企微身份，两端共用同一份销售组织授权。</p></div>
       <div class="actions">
+        <input ref="importInput" type="file" accept=".json,application/json" style="display:none" @change="importAccess" />
+        <el-button :disabled="!initialized || saving" @click="exportAccess">导出权限</el-button>
+        <el-button :disabled="!initialized || saving" @click="importInput?.click()">导入权限</el-button>
         <el-button @click="showAudit">修改记录</el-button>
         <el-button @click="load">刷新</el-button>
         <el-button type="primary" :disabled="!initialized" @click="edit()">添加成员</el-button>

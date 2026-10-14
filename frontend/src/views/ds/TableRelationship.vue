@@ -4,6 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus-secondary'
 import { Graph, Shape } from '@antv/x6'
 import { datasourceApi } from '@/api/datasource'
 import {
+  exportRelations,
+  importRelations,
   completeFields,
   keyOf,
   relationKey,
@@ -614,6 +616,51 @@ function arrange(markDirty = true) {
   if (markDirty) dirty.value = true
   paint()
 }
+const importInput = ref<HTMLInputElement>()
+const transferring = ref(false)
+async function exportFile() {
+  if (blocked.value || transferring.value) return
+  transferring.value = true
+  try {
+    await Promise.all(nodes.value.map(n => ensureFields(keyOf(n.id))))
+    capturePositions()
+    const data = exportRelations(nodes.value, edges.value, tables.value, fields.value)
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `sqlbot-relations-${props.id}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    ElMessage.success(dirty.value ? '已导出当前草稿，包含未保存修改' : '表关联已导出')
+  } catch (e: any) { ElMessage.error(e.message || '导出失败') }
+  finally { transferring.value = false }
+}
+async function importFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || blocked.value || transferring.value) return
+  transferring.value = true
+  const token = version
+  try {
+    if (file.size > 5 * 1024 * 1024) throw new Error('文件不能超过 5 MB')
+    const data = JSON.parse(await file.text())
+    await Promise.all(tables.value.filter(t => data.tables?.some((n: any) => n.name === t.table_name)).map(t => ensureFields(keyOf(t.id))))
+    const result = importRelations(data, tables.value, fields.value)
+    await ElMessageBox.confirm(`已匹配 ${result.nodes.length} 张表、${result.edges.length} 条关联。将替换当前全部关联草稿（包括未保存修改），点击保存后才写入数据源。`, '预览导入', { confirmButtonText: '导入草稿', cancelButtonText: '取消' })
+    if (token !== version || disposed) return
+    nodes.value = result.nodes.map((n: RelationCell) => ({ ...newNode(n.id, n.position), data: { relationLayoutVersion: 2 } }))
+    edges.value = result.edges.map((e: RelationCell) => ({ ...e, id: `relation-${crypto.randomUUID()}` }))
+    dirty.value = true
+    selected.value = ''
+    notifyTables()
+    paint()
+    fitView()
+    ElMessage.success('已导入草稿，请检查后保存')
+  } catch (e: any) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(e.message || '导入失败，原关联未修改')
+  } finally { transferring.value = false }
+}
 async function save() {
   if (blocked.value) return
   capturePositions()
@@ -670,6 +717,9 @@ onBeforeUnmount(() => {
       <el-button class="zoom-button" aria-label="缩小" @click="graph?.zoom(-0.1)">−</el-button
       ><el-button class="zoom-button" aria-label="放大" @click="graph?.zoom(0.1)">＋</el-button>
       <el-button @click="showList = !showList">关系列表 {{ edges.length }}</el-button>
+      <input ref="importInput" type="file" accept=".json,application/json" style="display: none" @change="importFile" />
+      <el-button :disabled="blocked || transferring" @click="exportFile">导出关联</el-button>
+      <el-button :disabled="blocked || transferring" @click="importInput?.click()">导入关联</el-button>
       <span class="save-state">{{ dirty ? '有未保存的修改' : '修改后请保存' }}</span>
       <el-button type="primary" :disabled="blocked" :loading="saving" @click="save">保存</el-button>
     </div>

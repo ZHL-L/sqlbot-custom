@@ -206,3 +206,58 @@ export function serializeRelations(
     ...edges,
   ]
 }
+
+// Portable backups contain names, not installation-specific database IDs.
+export function exportRelations(nodes: RelationCell[], edges: RelationCell[], tables: RelationCell[], fields: Record<string, RelationField[]>) {
+  const tableName = (id: string) => {
+    const table = tables.find(t => keyOf(t.id) === id)
+    if (!table?.table_name) throw new Error('存在已移除的表，请修复关联后再导出')
+    return table.table_name as string
+  }
+  const endpoint = (end: any) => {
+    const id = keyOf(end?.cell)
+    const field = fields[id]?.find(f => keyOf(f.id) === keyOf(end?.port))
+    if (!field || field.missing) throw new Error('存在缺失字段，请修复关联后再导出')
+    return { table: tableName(id), field: field.field_name }
+  }
+  return { format: 'sqlbot-relations', version: 1,
+    tables: nodes.map(n => ({ name: tableName(keyOf(n.id)), position: n.position || { x: 0, y: 0 } })),
+    relations: edges.map(e => ({ source: endpoint(e.source), target: endpoint(e.target) })) }
+}
+
+export function importRelations(input: any, tables: RelationCell[], fields: Record<string, RelationField[]>) {
+  if (input?.format !== 'sqlbot-relations' || input.version !== 1 || !Array.isArray(input.tables) || !Array.isArray(input.relations))
+    throw new Error('不是支持的表关联文件（版本 1）')
+  if (input.tables.length > 1000 || input.relations.length > 10000) throw new Error('关联文件过大')
+  const findTable = (name: unknown) => {
+    const matches = tables.filter(t => typeof name === 'string' && t.table_name === name)
+    if (matches.length !== 1) throw new Error(`表缺失或重名：${String(name)}`)
+    return keyOf(matches[0].id)
+  }
+  const seenTables = new Set<string>()
+  const nodes = input.tables.map((t: any) => {
+    const id = findTable(t?.name)
+    if (seenTables.has(id)) throw new Error(`表重复：${t.name}`)
+    seenTables.add(id)
+    if (!Number.isFinite(t.position?.x) || !Number.isFinite(t.position?.y) || Math.abs(t.position.x) > 1e6 || Math.abs(t.position.y) > 1e6)
+      throw new Error('布局坐标无效')
+    return { id, position: { x: t.position.x, y: t.position.y } }
+  })
+  const endpoint = (end: any) => {
+    const id = findTable(end?.table)
+    if (!seenTables.has(id)) throw new Error(`关联表未在布局中声明：${end?.table}`)
+    const matches = (fields[id] || []).filter(f => f.field_name === end?.field && !f.missing)
+    if (matches.length !== 1) throw new Error(`字段缺失或重名：${end?.table}.${end?.field}`)
+    return { cell: id, port: keyOf(matches[0].id) }
+  }
+  const seen = new Set<string>()
+  const edges = input.relations.map((r: any, index: number) => {
+    const edge = { id: `import-${index}`, shape: 'edge', source: endpoint(r?.source), target: endpoint(r?.target) }
+    if (edge.source.cell === edge.target.cell) throw new Error('关联必须连接两张不同的表')
+    const key = relationKey(edge)
+    if (seen.has(key)) throw new Error('文件包含重复关联')
+    seen.add(key)
+    return edge
+  })
+  return { nodes, edges }
+}

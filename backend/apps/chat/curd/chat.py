@@ -77,10 +77,12 @@ def list_chats(session: SessionDep, current_user: CurrentUser, *, include_status
         item.latest_record_time = latest_record_time
         chart_list.append(item)
     if include_status:
+        policy = get_policy()
+        notice_key = policy.history_notice_key(current_user.id, oid) if has_restricted_history else None
         # Do not expose restricted titles, IDs, questions, or result data.
         return {'items': chart_list, 'has_restricted_history': has_restricted_history,
-                'history_notice_key': get_policy().history_notice_key(current_user.id, oid)
-                if has_restricted_history else None}
+                'history_notice_key': notice_key,
+                'history_notice_acknowledged': policy.notice_acknowledged(current_user.id, oid, notice_key) if notice_key else False}
     return chart_list
 
 

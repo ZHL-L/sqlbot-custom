@@ -2,6 +2,7 @@ import asyncio
 import io
 import traceback
 from typing import Optional, List
+from pydantic import BaseModel, Field
 
 import orjson
 import pandas as pd
@@ -31,6 +32,38 @@ from apps.mcp.sales_access import SalesAccessDenied
 from apps.sales.notices import sales_notice, failure_response
 
 router = APIRouter(tags=["Data Q&A"], prefix="/chat")
+
+
+class HistoryNoticeReceipt(BaseModel):
+    key: str = Field(pattern=r'^[a-f0-9]{64}$')
+
+
+@router.post('/{chat_id}/prepare-question')
+def prepare_question(chat_id: int, session: SessionDep, current_user: CurrentUser, current_assistant: CurrentAssistant):
+    chat = session.get(Chat, chat_id)
+    if not chat or chat.create_by != current_user.id or chat.oid != current_user.oid or current_assistant:
+        raise HTTPException(403, '无权使用此对话')
+    try:
+        web_context(session, current_user, chat, allow_bind=True)
+        return {'chat_id': str(chat.id), 'renewed': False}
+    except SalesAccessDenied as exc:
+        if exc.code != 'sales_scope_changed':
+            raise HTTPException(403, sales_notice(exc)) from None
+    # Reauthorize before creating a clean conversation; never copy old results/context.
+    web_scope(session, current_user, chat.datasource)
+    fresh = create_chat(session, current_user, CreateChat(datasource=chat.datasource))
+    web_context(session, current_user, session.get(Chat, fresh.id), allow_bind=True)
+    return {'chat_id': str(fresh.id), 'renewed': True}
+
+
+@router.post('/history-notice/acknowledge')
+def acknowledge_history_notice(body: HistoryNoticeReceipt, current_user: CurrentUser):
+    from apps.sales.policy import PolicyConflict
+    try:
+        get_policy().acknowledge_notice(current_user.id, current_user.oid, body.key)
+    except PolicyConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {'acknowledged': True}
 
 
 @router.get("/list", response_model=List[ChatItem], summary=f"{PLACEHOLDER_PREFIX}get_chat_list")

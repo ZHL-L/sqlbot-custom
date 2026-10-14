@@ -61,7 +61,7 @@ def migrate_bound_wecom_history(policy=None):
                 continue
             orgs = member['organizations']
             scope = SalesScope(member['userid'], cfg['datasource_id'],
-                None if orgs == 'all' else tuple(sorted(orgs)), member['revision'])
+                None if orgs == 'all' else tuple(sorted(orgs)), member['scope_revision'] if member['scope_revision'] is not None else member['revision'])
             ids = db.execute(select(Chat.id).join(bindings, bindings.c.chat_id == Chat.id).where(
                 bindings.c.userid == member['userid'], bindings.c.channel == 'wecom',
                 bindings.c.sqlbot_user == 1, bindings.c.fingerprint == scope.fingerprint,

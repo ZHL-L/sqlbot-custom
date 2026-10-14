@@ -199,3 +199,17 @@ test('edge terminals face each other and use orthogonal routing without old vert
   assert.equal(rendered.target.port, 'b')
   assert.deepEqual(model.edgeSides(edge, { [A]: { x: 0, y: 0 }, [B]: { x: 480, y: 0 } }), { source: 'right', target: 'left' })
 })
+
+test('portable relation backup remaps IDs, preserves hidden edges and coordinates', () => {
+  const tables = [{id:A,table_name:'ORDERS'},{id:B,table_name:'DETAILS'}]
+  const backup = model.exportRelations(document.slice(0,2), [edge], tables, latest)
+  const restored = model.importRelations(backup, [{id:'new-a',table_name:'ORDERS'},{id:'new-b',table_name:'DETAILS'}], {
+    'new-a':[{id:'new-f1',field_name:'FID'}], 'new-b':[{id:'new-f2',field_name:'ORDER_ID'}],
+  })
+  assert.deepEqual(restored.edges[0].source,{cell:'new-a',port:'new-f1'})
+  assert.deepEqual(restored.nodes[0].position,{x:10,y:20})
+  assert.equal(restored.edges.length,1)
+  assert.throws(()=>model.importRelations(backup,tables,{[A]:[],[B]:latest[B]}),/字段缺失/)
+  assert.throws(()=>model.importRelations({...backup,version:99},tables,latest),/版本/)
+  assert.throws(()=>model.importRelations({...backup,relations:[...backup.relations,...backup.relations]},tables,latest),/重复关联/)
+})

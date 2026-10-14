@@ -11,6 +11,7 @@ import icon_sidebar_outlined from '@/assets/svg/icon_sidebar_outlined.svg'
 import icon_new_chat_outlined from '@/assets/svg/icon_new_chat_outlined.svg'
 import { useUserStore } from '@/stores/user'
 import router from '@/router'
+const showHistoryExplanation = ref(false)
 const userStore = useUserStore()
 const props = withDefaults(
   defineProps<{
@@ -20,6 +21,7 @@ const props = withDefaults(
     currentChat?: ChatInfo
     loading?: boolean
     appName?: string
+    historyNoticeAcknowledged?: boolean
     hasRestrictedHistory?: boolean
   }>(),
   {
@@ -30,6 +32,7 @@ const props = withDefaults(
     inPopover: false,
     appName: '',
     hasRestrictedHistory: false,
+    historyNoticeAcknowledged: false,
   }
 )
 
@@ -252,7 +255,7 @@ function onChatRenamed(chat: Chat) {
     </el-header>
     <el-main class="chat-list">
       <el-alert
-        v-if="hasRestrictedHistory"
+        v-if="hasRestrictedHistory && (!historyNoticeAcknowledged || showHistoryExplanation)"
         class="history-access-notice"
         title="部分历史对话已限制访问"
         type="info"
@@ -260,8 +263,9 @@ function onChatRenamed(chat: Chat) {
         show-icon
       >
         <p style="margin: 0">当前权限与部分历史对话不匹配，相关记录已隐藏，并未删除。请点击上方“新建对话”，按当前权限继续查询。</p>
-        <el-button link type="primary" @click="emits('dismissHistoryNotice')">知道了</el-button>
+        <el-button link type="primary" @click="showHistoryExplanation = false; emits('dismissHistoryNotice')">知道了</el-button>
       </el-alert>
+      <el-button v-if="hasRestrictedHistory && historyNoticeAcknowledged && !showHistoryExplanation" link @click="showHistoryExplanation = true">部分历史对话受限 · 查看说明</el-button>
       <div v-if="!computedChatList.length" class="empty-search">
         {{ !!search ? $t('datasource.relevant_content_found') : $t('dashboard.no_chat') }}
       </div>

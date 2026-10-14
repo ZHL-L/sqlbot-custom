@@ -95,6 +95,102 @@ class UnifiedWebTests(unittest.TestCase):
         for p in reversed(self.patches): p.stop()
         self.engine.dispose()
 
+    def test_permission_transfer_roundtrip_and_stale_preview(self):
+        self.user.id = 1
+        exported = self.client.get('/sales-access/export').json()
+        self.assertEqual(exported['members'][0]['web_account'], 'alice.web')
+        self.assertNotIn('web_user_id', exported['members'][0])
+        self.assertNotIn('revision', exported['members'][0])
+        exported['members'][0]['organizations'] = [100101]
+        preview = self.client.post('/sales-access/import/preview', json=exported)
+        self.assertEqual(preview.status_code, 200)
+        body = dict(exported, preview_key=preview.json()['preview_key'])
+        self.assertEqual(self.client.post('/sales-access/import', json=body).status_code, 200)
+        self.assertEqual(self.policy.authorize(1, web_user_id=21, channel='web').org_ids, (100101,))
+        self.assertEqual(self.client.post('/sales-access/import', json=body).status_code, 409)
+        exported['members'][0]['web_account'] = 'missing.account'
+        self.assertEqual(self.client.post('/sales-access/import/preview', json=exported).status_code, 422)
+        self.user.id = 21
+        self.assertEqual(self.client.get('/sales-access/export').status_code, 403)
+        self.assertEqual(self.client.post('/sales-access/import', json=body).status_code, 403)
+
+    def test_permission_import_rolls_back_on_save_failure(self):
+        self.user.id = 1
+        body = self.client.get('/sales-access/export').json()
+        body['members'][0]['name'] = 'Changed'
+        body['members'].append(dict(body['members'][0], userid='new.person', web_account=None, web_enabled=False))
+        preview = self.client.post('/sales-access/import/preview', json=body).json()
+        original = self.policy.save
+        def save(userid, *args, **kwargs):
+            if userid == 'new.person':
+                raise ValueError('fixture failure')
+            return original(userid, *args, **kwargs)
+        with patch.object(self.policy, 'save', side_effect=save):
+            response = self.client.post('/sales-access/import', json=dict(body, preview_key=preview['preview_key']))
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.policy.list_members()[0]['name'], 'Alice')
+        self.assertEqual(len(self.policy.list_members()), 1)
+
+    def test_stale_question_prepares_clean_chat_under_current_scope(self):
+        from datetime import datetime
+        self.context()
+        self.policy.save('alice', dict(self.values, organizations=[100101]), 1, 1)
+        def fresh(session, user, body):
+            self.assertEqual(body.datasource, 1)
+            session.add(Chat(id=72, create_by=21, oid=1, datasource=1, engine_type='SQL Server', create_time=datetime.now(), brief='new'))
+            session.commit()
+            return SimpleNamespace(id=72)
+        with patch('apps.chat.api.chat.create_chat', side_effect=fresh):
+            response = self.client.post('/chat/70/prepare-question')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'chat_id': '72', 'renewed': True})
+        self.assertEqual(self.client.get('/chat/70').status_code, 403)
+        with Session(self.engine) as session:
+            ctx = guards.web_context(session, self.user, session.get(Chat, 72))
+            self.assertEqual(ctx.scope.org_ids, (100101,))
+            self.assertEqual(session.query(ChatRecord).filter(ChatRecord.chat_id == 72).count(), 0)
+        self.assertFalse(self.client.post('/chat/72/prepare-question').json()['renewed'])
+        self.user.id = 1
+        self.assertEqual(self.client.post('/chat/72/prepare-question').status_code, 403)
+
+    def test_model_fields_keep_business_notes_relations_and_note_references_only(self):
+        from apps.sales.schema import prompt_fields
+        fields = [SimpleNamespace(id=i, field_name=name, custom_comment=note) for i,name,note in (
+            (1,'FID',''), (2,'AMOUNT','业绩金额'), (3,'JOIN_ID',''),
+            (4,'UNUSED',''), (5,'ORIGINAL_ONLY',''))]
+        obj = SimpleNamespace(table=SimpleNamespace(id=10, custom_comment='按 FID 分组'), fields=fields)
+        selected = prompt_fields([obj], [{'shape':'edge', 'source':{'cell':10,'port':3}, 'target':{'cell':20,'port':6}}])
+        self.assertEqual([f.field_name for f in selected['10']], ['FID','AMOUNT','JOIN_ID'])
+        self.assertEqual(len(obj.fields), 5)
+
+    def test_notice_receipt_persists_without_granting_history_access(self):
+        self.policy.bind(70, 21, self.policy.authorize(1, web_user_id=21, channel='web'), 'web')
+        changed = dict(self.values, organizations=[100101])
+        self.policy.save('alice', changed, 1, 1)
+        status = self.client.get('/chat/list-with-status').json()
+        key = status['history_notice_key']
+        self.assertTrue(status['has_restricted_history'])
+        self.assertFalse(status['history_notice_acknowledged'])
+        self.assertEqual(self.client.post('/chat/history-notice/acknowledge', json={'key': key}).status_code, 200)
+        self.assertTrue(self.client.get('/chat/list-with-status').json()['history_notice_acknowledged'])
+        self.assertTrue(SalesPolicy(self.engine).notice_acknowledged(21, 1, key))
+        self.assertFalse(self.policy.notice_acknowledged(1, 1, key))
+        self.assertEqual(self.client.get('/chat/70').status_code, 403)
+        self.policy.save('alice', dict(changed, organizations=[100153]), 2, 1)
+        self.assertFalse(self.client.get('/chat/list-with-status').json()['history_notice_acknowledged'])
+        self.assertEqual(self.client.post('/chat/history-notice/acknowledge', json={'key': key}).status_code, 409)
+
+    def test_name_change_preserves_scope_history_and_notice_key(self):
+        before = self.policy.authorize(1, web_user_id=21, channel='web')
+        key = self.policy.history_notice_key(21, 1)
+        self.policy.bind(70, 21, before, 'web')
+        updated = self.policy.save('alice', dict(self.values, name='New display name'), 1, 1)
+        self.assertEqual(updated['revision'], 2)
+        self.assertEqual(self.policy.authorize(1, web_user_id=21, channel='web'), before)
+        self.assertEqual(self.policy.history_notice_key(21, 1), key)
+        with Session(self.engine) as session:
+            self.assertIsNotNone(guards.web_context(session, self.user, session.get(Chat, 70)))
+
     def test_fresh_install_setup_and_authorization(self):
         from sqlalchemy import delete
         from apps.sales.tables import members
@@ -224,8 +320,9 @@ class UnifiedWebTests(unittest.TestCase):
             self.assertNotIn('wecom_sales_split', after)
             employee.checked = False
             updateTable(session, employee)
-            _, tables = build_schema(session, user, detached, scope)
-            self.assertNotIn('T_HR_EMPINFO', tables)
+            from apps.mcp.sales_access import SalesQueryRejected
+            with self.assertRaises(SalesQueryRejected):
+                build_schema(session, user, detached, scope)
             catalog, schema_name = actual_query_catalog(detached, SimpleNamespace(sqlbot_user=1, scope=scope))
             self.assertEqual(catalog, {'T_SAL_ORDER': ['FID']})
             self.assertEqual(schema_name, 'dbo')
@@ -367,7 +464,7 @@ class UnifiedWebTests(unittest.TestCase):
         self.policy.save('alice', dict(self.values, organizations=[100156]), 1, 1)
         key = self.policy.history_notice_key(21, 1)
         self.assertEqual(self.client.get('/chat/list-with-status').json(),
-                         {'items': [], 'has_restricted_history': True, 'history_notice_key': key})
+                         {'items': [], 'has_restricted_history': True, 'history_notice_key': key, 'history_notice_acknowledged': False})
         self.policy.save('alice', dict(self.values, organizations=[100156]), 2, 1)
         self.assertEqual(self.policy.history_notice_key(21, 1), key)
         self.policy.save('alice', dict(self.values, organizations=[100101]), 2, 1)
@@ -380,7 +477,7 @@ class UnifiedWebTests(unittest.TestCase):
             self.assertIsNotNone(session.get(ChatRecord, 71))
         self.user = SimpleNamespace(id=1, oid=1, language='zh-CN')
         self.assertEqual(self.client.get('/chat/list-with-status').json(),
-                         {'items': [], 'has_restricted_history': False, 'history_notice_key': None})
+                         {'items': [], 'has_restricted_history': False, 'history_notice_key': None, 'history_notice_acknowledged': False})
 
     def test_management_requires_admin_including_direct_api_calls(self):
         self.assertEqual(self.client.get('/sales-access').status_code, 403)
