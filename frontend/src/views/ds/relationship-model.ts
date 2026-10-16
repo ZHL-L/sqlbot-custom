@@ -109,10 +109,47 @@ export function layoutRelations(tables: LayoutTable[], edges: RelationCell[], wi
         top += heights.get(id)! + gapY
       }
     })
+    // Align field endpoints, rather than card centres. Process columns outwards
+    // from the hub and reserve each card's full height to avoid overlaps.
+    const columns = [...new Set(Object.values(local).map((point) => point.x))]
+      .filter((x) => x !== 0)
+      .sort((a, b) => Math.abs(a) - Math.abs(b) || a - b)
+    for (const x of columns) {
+      const ids = queue
+        .filter((id) => local[id].x === x)
+        .sort((a, b) => local[a].y - local[b].y || compare(a, b))
+      let bottom = -Infinity
+      for (const id of ids) {
+        const targets: number[] = []
+        for (const edge of edges) {
+          const [own, other] =
+            keyOf(edge.source?.cell) === id
+              ? [edge.source, edge.target]
+              : [edge.target, edge.source]
+          const otherId = keyOf(other?.cell)
+          if (
+            keyOf(own?.cell) !== id ||
+            !local[otherId] ||
+            Math.abs(local[otherId].x) >= Math.abs(x)
+          )
+            continue
+          const ownIndex = byId.get(id)!.ports.indexOf(keyOf(own.port))
+          const otherIndex = byId.get(otherId)!.ports.indexOf(keyOf(other.port))
+          if (ownIndex >= 0 && otherIndex >= 0)
+            targets.push(local[otherId].y + (otherIndex - ownIndex) * 48)
+        }
+        targets.sort((a, b) => a - b)
+        const desired = targets.length ? targets[Math.floor(targets.length / 2)] : local[id].y
+        local[id].y = Math.max(desired, bottom)
+        bottom = local[id].y + byId.get(id)!.height + gapY
+      }
+    }
+    const minY = Math.min(...Object.values(local).map((point) => point.y))
+    const maxY = Math.max(...queue.map((id) => local[id].y + byId.get(id)!.height))
     const minX = Math.min(...Object.values(local).map((point) => point.x))
     for (const [id, point] of Object.entries(local))
-      positions[id] = { x: point.x - minX + 40, y: point.y + componentY }
-    componentY += extent + 140
+      positions[id] = { x: point.x - minX + 40, y: point.y - minY + componentY }
+    componentY += maxY - minY + 140
   }
   return positions
 }
@@ -125,6 +162,14 @@ export function edgeSides(edge: RelationCell, positions: Record<string, { x: num
   return { source: 'right', target: 'left' } as const
 }
 export const keyOf = (value: unknown) => String(value ?? '')
+// Explicit vertices keep segment handles and rendered bends in the same order.
+// An automatic router would insert extra bends while a user drags a segment.
+export function relationVertices(edge: RelationCell, source: { x: number; y: number }, target: { x: number; y: number }) {
+  if (edge.data?.manualPath || edge.vertices?.length) return edge.vertices || []
+  if (edge.data?.lineStyle === 'straight' || source.y === target.y) return []
+  const x = source.x === target.x ? source.x + 60 : (source.x + target.x) / 2
+  return [{ x, y: source.y }, { x, y: target.y }]
+}
 export const portsOf = (node: RelationCell): RelationCell[] =>
   Array.isArray(node.ports) ? node.ports : node.ports?.items || []
 
@@ -208,29 +253,55 @@ export function serializeRelations(
 }
 
 // Portable backups contain names, not installation-specific database IDs.
-export function exportRelations(nodes: RelationCell[], edges: RelationCell[], tables: RelationCell[], fields: Record<string, RelationField[]>) {
+export function exportRelations(
+  nodes: RelationCell[],
+  edges: RelationCell[],
+  tables: RelationCell[],
+  fields: Record<string, RelationField[]>
+) {
   const tableName = (id: string) => {
-    const table = tables.find(t => keyOf(t.id) === id)
+    const table = tables.find((t) => keyOf(t.id) === id)
     if (!table?.table_name) throw new Error('存在已移除的表，请修复关联后再导出')
     return table.table_name as string
   }
   const endpoint = (end: any) => {
     const id = keyOf(end?.cell)
-    const field = fields[id]?.find(f => keyOf(f.id) === keyOf(end?.port))
+    const field = fields[id]?.find((f) => keyOf(f.id) === keyOf(end?.port))
     if (!field || field.missing) throw new Error('存在缺失字段，请修复关联后再导出')
     return { table: tableName(id), field: field.field_name }
   }
-  return { format: 'sqlbot-relations', version: 1,
-    tables: nodes.map(n => ({ name: tableName(keyOf(n.id)), position: n.position || { x: 0, y: 0 } })),
-    relations: edges.map(e => ({ source: endpoint(e.source), target: endpoint(e.target) })) }
+  return {
+    format: 'sqlbot-relations',
+    version: 1,
+    tables: nodes.map((n) => ({
+      name: tableName(keyOf(n.id)),
+      position: n.position || { x: 0, y: 0 },
+    })),
+    relations: edges.map((e) => ({
+      source: endpoint(e.source),
+      target: endpoint(e.target),
+      vertices: e.vertices || [],
+      lineStyle: e.data?.lineStyle || 'orthogonal',
+      manualPath: !!e.data?.manualPath,
+    })),
+  }
 }
 
-export function importRelations(input: any, tables: RelationCell[], fields: Record<string, RelationField[]>) {
-  if (input?.format !== 'sqlbot-relations' || input.version !== 1 || !Array.isArray(input.tables) || !Array.isArray(input.relations))
+export function importRelations(
+  input: any,
+  tables: RelationCell[],
+  fields: Record<string, RelationField[]>
+) {
+  if (
+    input?.format !== 'sqlbot-relations' ||
+    input.version !== 1 ||
+    !Array.isArray(input.tables) ||
+    !Array.isArray(input.relations)
+  )
     throw new Error('不是支持的表关联文件（版本 1）')
   if (input.tables.length > 1000 || input.relations.length > 10000) throw new Error('关联文件过大')
   const findTable = (name: unknown) => {
-    const matches = tables.filter(t => typeof name === 'string' && t.table_name === name)
+    const matches = tables.filter((t) => typeof name === 'string' && t.table_name === name)
     if (matches.length !== 1) throw new Error(`表缺失或重名：${String(name)}`)
     return keyOf(matches[0].id)
   }
@@ -239,20 +310,47 @@ export function importRelations(input: any, tables: RelationCell[], fields: Reco
     const id = findTable(t?.name)
     if (seenTables.has(id)) throw new Error(`表重复：${t.name}`)
     seenTables.add(id)
-    if (!Number.isFinite(t.position?.x) || !Number.isFinite(t.position?.y) || Math.abs(t.position.x) > 1e6 || Math.abs(t.position.y) > 1e6)
+    if (
+      !Number.isFinite(t.position?.x) ||
+      !Number.isFinite(t.position?.y) ||
+      Math.abs(t.position.x) > 1e6 ||
+      Math.abs(t.position.y) > 1e6
+    )
       throw new Error('布局坐标无效')
     return { id, position: { x: t.position.x, y: t.position.y } }
   })
   const endpoint = (end: any) => {
     const id = findTable(end?.table)
     if (!seenTables.has(id)) throw new Error(`关联表未在布局中声明：${end?.table}`)
-    const matches = (fields[id] || []).filter(f => f.field_name === end?.field && !f.missing)
+    const matches = (fields[id] || []).filter((f) => f.field_name === end?.field && !f.missing)
     if (matches.length !== 1) throw new Error(`字段缺失或重名：${end?.table}.${end?.field}`)
     return { cell: id, port: keyOf(matches[0].id) }
   }
   const seen = new Set<string>()
   const edges = input.relations.map((r: any, index: number) => {
-    const edge = { id: `import-${index}`, shape: 'edge', source: endpoint(r?.source), target: endpoint(r?.target) }
+    const vertices = r.vertices ?? []
+    if (
+      !Array.isArray(vertices) ||
+      vertices.length > 1000 ||
+      vertices.some(
+        (p: any) =>
+          !Number.isFinite(p?.x) ||
+          !Number.isFinite(p?.y) ||
+          Math.abs(p.x) > 1e6 ||
+          Math.abs(p.y) > 1e6
+      )
+    )
+      throw new Error('连线折点坐标无效')
+    if (r.lineStyle != null && !['straight', 'orthogonal'].includes(r.lineStyle))
+      throw new Error('连线样式无效')
+    const edge = {
+      id: `import-${index}`,
+      shape: 'edge',
+      source: endpoint(r?.source),
+      target: endpoint(r?.target),
+      vertices: vertices.map((p: any) => ({ x: p.x, y: p.y })),
+      data: { lineStyle: r.lineStyle || 'orthogonal', manualPath: r.manualPath === true },
+    }
     if (edge.source.cell === edge.target.cell) throw new Error('关联必须连接两张不同的表')
     const key = relationKey(edge)
     if (seen.has(key)) throw new Error('文件包含重复关联')

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Search } from '@element-plus/icons-vue'
+import { Search, InfoFilled, ArrowRight } from '@element-plus/icons-vue'
 import ChatList from '@/views/chat/ChatList.vue'
 import { useI18n } from 'vue-i18n'
 import { computed, nextTick, ref } from 'vue'
@@ -254,18 +254,6 @@ function onChatRenamed(chat: Chat) {
       />
     </el-header>
     <el-main class="chat-list">
-      <el-alert
-        v-if="hasRestrictedHistory && (!historyNoticeAcknowledged || showHistoryExplanation)"
-        class="history-access-notice"
-        title="部分历史对话已限制访问"
-        type="info"
-        :closable="false"
-        show-icon
-      >
-        <p style="margin: 0">当前权限与部分历史对话不匹配，相关记录已隐藏，并未删除。请点击上方“新建对话”，按当前权限继续查询。</p>
-        <el-button link type="primary" @click="showHistoryExplanation = false; emits('dismissHistoryNotice')">知道了</el-button>
-      </el-alert>
-      <el-button v-if="hasRestrictedHistory && historyNoticeAcknowledged && !showHistoryExplanation" link @click="showHistoryExplanation = true">部分历史对话受限 · 查看说明</el-button>
       <div v-if="!computedChatList.length" class="empty-search">
         {{ !!search ? $t('datasource.relevant_content_found') : $t('dashboard.no_chat') }}
       </div>
@@ -280,6 +268,24 @@ function onChatRenamed(chat: Chat) {
       />
     </el-main>
 
+    <div v-if="hasRestrictedHistory" class="history-access-footer">
+      <el-popover v-model:visible="showHistoryExplanation" trigger="click" placement="top" :width="280">
+        <template #reference>
+          <button class="history-access-trigger" type="button" aria-label="查看历史对话访问说明">
+            <el-icon><InfoFilled /></el-icon>
+            <span>历史访问说明</span>
+            <span v-if="!historyNoticeAcknowledged" class="notice-unread">未读</span>
+            <el-icon class="notice-arrow"><ArrowRight /></el-icon>
+          </button>
+        </template>
+        <div class="history-access-details">
+          <strong>部分历史对话已隐藏</strong>
+          <p>当前权限与部分历史对话不匹配，相关记录已隐藏，并未删除。你可以新建对话，按当前权限继续查询。</p>
+          <el-button link type="primary" @click="showHistoryExplanation = false; emits('dismissHistoryNotice')">知道了</el-button>
+        </div>
+      </el-popover>
+    </div>
+
     <ChatCreator
       v-if="isCompletePage || selectAssistantDs"
       ref="chatCreatorRef"
@@ -289,9 +295,41 @@ function onChatRenamed(chat: Chat) {
 </template>
 
 <style scoped lang="less">
-.history-access-notice {
-  margin-bottom: 12px;
-  align-items: flex-start;
+.history-access-footer {
+  flex-shrink: 0;
+  padding: 10px 16px;
+  border-top: 1px solid #e4e7eb;
+}
+.history-access-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #7a838e;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  &:hover { background: #e9edef; color: #485563; }
+  &:focus-visible { outline: 2px solid var(--ed-color-primary); outline-offset: 2px; }
+  .notice-arrow { margin-left: auto; font-size: 12px; }
+}
+.notice-unread {
+  font-size: 10px;
+  color: #54756a;
+  background: #e4eeea;
+  padding: 0 5px;
+  border-radius: 4px;
+}
+.history-access-details {
+  font-size: 13px;
+  line-height: 1.7;
+  strong { color: #34404b; font-weight: 500; }
+  p { margin: 8px 0 12px; color: #707985; }
 }
 
 .chat-container-right-container {

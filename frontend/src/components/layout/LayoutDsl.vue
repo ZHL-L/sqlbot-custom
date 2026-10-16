@@ -13,6 +13,7 @@ import { useAppearanceStoreWithOut } from '@/stores/appearance'
 import { useEmitt } from '@/utils/useEmitt'
 import { isMobile } from '@/utils/utils'
 import { onBeforeMount } from 'vue'
+defineOptions({ name: 'SQLBotWorkspace' })
 
 const isPhone = computed(() => {
   return isMobile()
@@ -227,7 +228,11 @@ onBeforeMount(() => {
     </div>
     <div class="right-main" :class="collapse && 'right-side-collapse'">
       <div class="content">
-        <router-view />
+        <router-view v-slot="{ Component }">
+          <KeepAlive :include="['SQLBotChat']">
+            <component :is="Component" />
+          </KeepAlive>
+        </router-view>
       </div>
     </div>
   </div>

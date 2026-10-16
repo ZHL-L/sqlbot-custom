@@ -14,6 +14,7 @@ import {
   visibleFields,
   layoutRelations,
   edgeSides,
+  relationVertices,
   type FieldMode,
   type RelationCell,
   type RelationField,
@@ -45,6 +46,8 @@ const dialog = ref(false),
   formBusy = ref(false)
 const form = reactive({ sourceTable: '', sourceField: '', targetTable: '', targetField: '' })
 const tooltip = ref<{ x: number; y: number; text: string }>()
+const relationItems = ref<HTMLElement>()
+const fieldSearch = reactive({ source: '', target: '' })
 let graph: Graph | undefined
 let rendering = false,
   version = 0,
@@ -89,11 +92,11 @@ const selectedRelation = computed(() => relationRows.value.find((row) => row.id 
 const formReady = computed(
   () => form.sourceTable && form.sourceField && form.targetTable && form.targetField
 )
-function fieldOptions(id: string) {
+function fieldOptions(id: string, query = '') {
   // The form offers all fields, prioritizing business notes, regardless of the canvas filter.
-  return [...(fields.value[id] || [])].sort(
-    (a, b) => Number(!!b.custom_comment?.trim()) - Number(!!a.custom_comment?.trim())
-  )
+  return [...(fields.value[id] || [])]
+    .filter((field) => fieldLabel(field).toLowerCase().includes(query.trim().toLowerCase()))
+    .sort((a, b) => Number(!!b.custom_comment?.trim()) - Number(!!a.custom_comment?.trim()))
 }
 function notifyTables() {
   emits(
@@ -132,12 +135,65 @@ function newNode(id: string, position?: { x: number; y: number }) {
   }
 }
 function selectRelation(id: string, locate = false) {
+  const previous = selected.value
   selected.value = id
-  paint()
+  showList.value = true
+  if (!filteredRelations.value.some((row) => row.id === id)) search.value = ''
+  updateSelection(previous)
+  nextTick(() => {
+    relationItems.value
+      ?.querySelector<HTMLElement>('.relation-item.selected')
+      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  })
   if (locate) {
     const cell = graph?.getCellById(id)
     if (cell) graph?.centerCell(cell)
   }
+}
+function updateSelection(previous = '') {
+  if (!graph) return
+  for (const id of new Set([previous, selected.value])) {
+    const cell = graph.getCellById(id)
+    if (!cell?.isEdge()) continue
+    const active = id === selected.value
+    cell.attr('line/stroke', active ? '#129e7c' : '#8d9ea7')
+    cell.attr('line/strokeWidth', active ? 3 : 1.5)
+    cell.setZIndex(active ? 2 : 0)
+    cell.removeTools()
+    if (active && !blocked.value)
+      cell.addTools([
+        { name: 'vertices', args: { snapRadius: 12 } },
+        { name: 'segments', args: { snapRadius: 12, anchor: () => 'center' } },
+        {
+          name: 'button-remove',
+          args: { distance: '50%', offset: -20, onClick: () => removeRelation(id) },
+        },
+      ])
+  }
+  const active = edges.value.find((edge) => keyOf(edge.id) === selected.value)
+  for (const node of nodes.value) {
+    const id = keyOf(node.id),
+      cell = graph.getCellById(id)
+    if (!cell?.isNode()) continue
+    const ends = [active?.source, active?.target].filter((end) => keyOf(end?.cell) === id)
+    cell.attr('body/stroke', ends.length ? '#15ad89' : '#d5dce2')
+    cell.attr('body/strokeWidth', ends.length ? 2 : 1)
+    for (const port of cell.getPorts())
+      cell.portProp(
+        port.id!,
+        'attrs/row/fill',
+        ends.some((end) => keyOf(end.port) === port.id) ? '#e1f6ef' : '#fff'
+      )
+  }
+}
+function setLineStyle(style: 'straight' | 'orthogonal') {
+  if (blocked.value) return
+  const edge = edges.value.find((edge) => keyOf(edge.id) === selected.value)
+  if (!edge) return
+  edge.data = { ...edge.data, lineStyle: style, manualPath: false }
+  edge.vertices = []
+  dirty.value = true
+  paint()
 }
 function validNewEdge(edge: RelationCell, ignoreId = '') {
   if (!endpointValid(edge.source) || !endpointValid(edge.target)) return '请选择有效的关联字段'
@@ -163,7 +219,7 @@ function initGraph() {
       allowLoop: false,
       allowNode: false,
       snap: { radius: 16 },
-      router: { name: 'manhattan', args: { padding: 24, step: 12, maxLoopCount: 10000 } },
+      router: { name: 'orth' },
       connector: { name: 'rounded', args: { radius: 6 } },
       validateConnection: ({ sourceCell, sourcePort, targetCell, targetPort }) =>
         !!sourcePort && !!targetPort && sourceCell?.id !== targetCell?.id,
@@ -185,12 +241,22 @@ function initGraph() {
     if (index === -1) edges.value.push(data)
     else edges.value[index] = data
     dirty.value = true
-    nextTick(() => selectRelation(edge.id))
+    nextTick(() => { paint(); selectRelation(edge.id) })
   })
   graph.on('edge:click', ({ edge }) => selectRelation(edge.id))
+  graph.on('edge:change:vertices', ({ edge }) => {
+    if (rendering || blocked.value) return
+    const saved = edges.value.find((item) => keyOf(item.id) === edge.id)
+    if (saved) {
+      saved.vertices = edge.getVertices().map((point) => ({ x: point.x, y: point.y }))
+      saved.data = { ...saved.data, manualPath: true }
+      dirty.value = true
+    }
+  })
   graph.on('blank:click', () => {
+    const previous = selected.value
     selected.value = ''
-    paint()
+    updateSelection(previous)
   })
   graph.on('node:moved', () => {
     capturePositions()
@@ -228,10 +294,12 @@ function paint() {
   rendering = true
   try {
     const selectedEdge = edges.value.find((edge) => keyOf(edge.id) === selected.value)
+    const fieldY = new Map<string, Map<string, number>>()
     const renderedNodes = nodes.value.map((node) => {
       const id = keyOf(node.id),
         all = nodeFields(node),
         visible = visibleFields(all, edges.value, id, mode.value)
+      fieldY.set(id, new Map(visible.map((field, index) => [field.id, HEADER + ROW * (index + 0.5)])))
       const related = relatedIds(id, edges.value)
       const highlighted = [selectedEdge?.source, selectedEdge?.target].filter(
         (end) => keyOf(end?.cell) === id
@@ -379,11 +447,16 @@ function paint() {
       .filter((edge) => ids.has(keyOf(edge.source?.cell)) && ids.has(keyOf(edge.target?.cell)))
       .map((edge) => {
         const sides = edgeSides(edge, positions)
+        const point = (end: any, side: string) => ({
+          x: (positions[keyOf(end.cell)]?.x || 0) + (side === 'right' ? WIDTH : 0),
+          y: (positions[keyOf(end.cell)]?.y || 0) + (fieldY.get(keyOf(end.cell))?.get(keyOf(end.port)) || HEADER),
+        })
         return graph!.createEdge({
           ...edge,
           id: keyOf(edge.id),
           shape: 'edge',
           tools: [],
+          labels: [],
           source: {
             cell: keyOf(edge.source.cell),
             port: keyOf(edge.source.port),
@@ -398,19 +471,12 @@ function paint() {
             anchor: 'center',
             connectionPoint: 'anchor',
           },
-          // Old vertices and anchors belong to the old layout, not the relation itself.
-          vertices: [],
-          router: {
-            name: 'manhattan',
-            args: {
-              padding: 24,
-              step: 12,
-              maxLoopCount: 10000,
-              startDirections: [sides.source],
-              endDirections: [sides.target],
-            },
+          vertices: relationVertices(edge, point(edge.source, sides.source), point(edge.target, sides.target)),
+          router: { name: 'normal' },
+          connector: {
+            name: edge.data?.lineStyle === 'straight' ? 'normal' : 'rounded',
+            args: { radius: 6 },
           },
-          connector: { name: 'rounded', args: { radius: 6 } },
           zIndex: keyOf(edge.id) === selected.value ? 2 : 0,
           attrs: {
             line: {
@@ -424,6 +490,7 @@ function paint() {
         })
       })
     graph.resetCells([...renderedNodes, ...renderedEdges])
+    updateSelection()
   } finally {
     rendering = false
   }
@@ -511,6 +578,8 @@ async function drop(event: DragEvent) {
   }
 }
 function openEditor(id = '') {
+  fieldSearch.source = ''
+  fieldSearch.target = ''
   const edge = edges.value.find((item) => keyOf(item.id) === id)
   editingId.value = id
   Object.assign(form, {
@@ -522,6 +591,7 @@ function openEditor(id = '') {
   dialog.value = true
 }
 async function changeTable(side: 'source' | 'target') {
+  fieldSearch[side] = ''
   form[`${side}Field`] = ''
   formBusy.value = true
   try {
@@ -555,9 +625,11 @@ function applyRelation() {
   dialog.value = false
   notifyTables()
   selectRelation(keyOf(edge.id))
+  arrange()
   fit()
 }
 function removeRelation(id: string) {
+  if (blocked.value || !id) return
   edges.value = edges.value.filter((edge) => keyOf(edge.id) !== id)
   if (selected.value === id) selected.value = ''
   dirty.value = true
@@ -585,7 +657,6 @@ async function removeTable(id: string) {
   notifyTables()
 }
 function fit() {
-  arrange()
   fitView()
 }
 function fitView() {
@@ -611,8 +682,7 @@ function arrange(markDirty = true) {
     const cell = graph?.getCellById(keyOf(node.id))
     if (cell?.isNode()) cell.setPosition(node.position)
   }
-  // Persist geometry cleanup only; endpoint IDs and relationship meaning stay intact.
-  for (const edge of edges.value) edge.vertices = []
+  // Manual bend points are user edits: automatic table layout must preserve them.
   if (markDirty) dirty.value = true
   paint()
 }
@@ -622,18 +692,23 @@ async function exportFile() {
   if (blocked.value || transferring.value) return
   transferring.value = true
   try {
-    await Promise.all(nodes.value.map(n => ensureFields(keyOf(n.id))))
+    await Promise.all(nodes.value.map((n) => ensureFields(keyOf(n.id))))
     capturePositions()
     const data = exportRelations(nodes.value, edges.value, tables.value, fields.value)
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+    )
     const link = document.createElement('a')
     link.href = url
     link.download = `sqlbot-relations-${props.id}.json`
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
     ElMessage.success(dirty.value ? '已导出当前草稿，包含未保存修改' : '表关联已导出')
-  } catch (e: any) { ElMessage.error(e.message || '导出失败') }
-  finally { transferring.value = false }
+  } catch (e: any) {
+    ElMessage.error(e.message || '导出失败')
+  } finally {
+    transferring.value = false
+  }
 }
 async function importFile(event: Event) {
   const input = event.target as HTMLInputElement
@@ -645,12 +720,26 @@ async function importFile(event: Event) {
   try {
     if (file.size > 5 * 1024 * 1024) throw new Error('文件不能超过 5 MB')
     const data = JSON.parse(await file.text())
-    await Promise.all(tables.value.filter(t => data.tables?.some((n: any) => n.name === t.table_name)).map(t => ensureFields(keyOf(t.id))))
+    await Promise.all(
+      tables.value
+        .filter((t) => data.tables?.some((n: any) => n.name === t.table_name))
+        .map((t) => ensureFields(keyOf(t.id)))
+    )
     const result = importRelations(data, tables.value, fields.value)
-    await ElMessageBox.confirm(`已匹配 ${result.nodes.length} 张表、${result.edges.length} 条关联。将替换当前全部关联草稿（包括未保存修改），点击保存后才写入数据源。`, '预览导入', { confirmButtonText: '导入草稿', cancelButtonText: '取消' })
+    await ElMessageBox.confirm(
+      `已匹配 ${result.nodes.length} 张表、${result.edges.length} 条关联。将替换当前全部关联草稿（包括未保存修改），点击保存后才写入数据源。`,
+      '预览导入',
+      { confirmButtonText: '导入草稿', cancelButtonText: '取消' }
+    )
     if (token !== version || disposed) return
-    nodes.value = result.nodes.map((n: RelationCell) => ({ ...newNode(n.id, n.position), data: { relationLayoutVersion: 2 } }))
-    edges.value = result.edges.map((e: RelationCell) => ({ ...e, id: `relation-${crypto.randomUUID()}` }))
+    nodes.value = result.nodes.map((n: RelationCell) => ({
+      ...newNode(n.id, n.position),
+      data: { relationLayoutVersion: 2 },
+    }))
+    edges.value = result.edges.map((e: RelationCell) => ({
+      ...e,
+      id: `relation-${crypto.randomUUID()}`,
+    }))
     dirty.value = true
     selected.value = ''
     notifyTables()
@@ -659,7 +748,9 @@ async function importFile(event: Event) {
     ElMessage.success('已导入草稿，请检查后保存')
   } catch (e: any) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e.message || '导入失败，原关联未修改')
-  } finally { transferring.value = false }
+  } finally {
+    transferring.value = false
+  }
 }
 async function save() {
   if (blocked.value) return
@@ -710,22 +801,31 @@ onBeforeUnmount(() => {
       <el-button :disabled="blocked || !nodes.length" @click="arrange()">自动排列</el-button>
       <el-button
         :disabled="blocked || !nodes.length"
-        title="按关联关系整理表和连线，再缩放显示全图"
+        title="缩放显示全图，保留当前表的位置"
         @click="fit"
         >适应画布</el-button
       >
       <el-button class="zoom-button" aria-label="缩小" @click="graph?.zoom(-0.1)">−</el-button
       ><el-button class="zoom-button" aria-label="放大" @click="graph?.zoom(0.1)">＋</el-button>
       <el-button @click="showList = !showList">关系列表 {{ edges.length }}</el-button>
-      <input ref="importInput" type="file" accept=".json,application/json" style="display: none" @change="importFile" />
+      <input
+        ref="importInput"
+        type="file"
+        accept=".json,application/json"
+        style="display: none"
+        @change="importFile"
+      />
       <el-button :disabled="blocked || transferring" @click="exportFile">导出关联</el-button>
-      <el-button :disabled="blocked || transferring" @click="importInput?.click()">导入关联</el-button>
+      <el-button :disabled="blocked || transferring" @click="importInput?.click()"
+        >导入关联</el-button
+      >
       <span class="save-state">{{ dirty ? '有未保存的修改' : '修改后请保存' }}</span>
       <el-button type="primary" :disabled="blocked" :loading="saving" @click="save">保存</el-button>
     </div>
     <p class="relation-hint">
       仅按自定义业务备注筛选；已关联的无备注字段保留显示。可拖动绿色圆点连线，或使用“新增关联”选择字段。Ctrl
       / ⌘ + 滚轮缩放。
+      选中连线后可拖动线段或折点，双击折点移除；“拉直”清除折点。手动路径保存后保留。
     </p>
     <div v-if="loadError" class="load-error">
       表关联或最新字段加载失败，暂不能编辑或保存。<el-button link type="primary" @click="load"
@@ -739,7 +839,17 @@ onBeforeUnmount(() => {
           从左侧拖入表，或点击“新增关联”直接选择两张表
         </div>
         <div v-if="selectedRelation" class="selected-relation">
-          {{ selectedRelation.left }} = {{ selectedRelation.right }}
+          <span>{{ selectedRelation.left }} = {{ selectedRelation.right }}</span>
+          <el-button link :disabled="blocked" @click="setLineStyle('orthogonal')"
+            >直角重置</el-button
+          >
+          <el-button link :disabled="blocked" @click="setLineStyle('straight')">拉直</el-button>
+          <el-button link type="primary" :disabled="blocked" @click="openEditor(selected)"
+            >编辑</el-button
+          >
+          <el-button link type="danger" :disabled="blocked" @click="removeRelation(selected)"
+            >删除关联</el-button
+          >
         </div>
         <div
           v-show="dragging"
@@ -758,7 +868,7 @@ onBeforeUnmount(() => {
           placeholder="搜索表名或字段名"
           aria-label="搜索表关联"
         />
-        <div class="relation-items">
+        <div ref="relationItems" class="relation-items">
           <div
             v-for="row in filteredRelations"
             :key="row.id"
@@ -808,6 +918,7 @@ onBeforeUnmount(() => {
             <el-select
               v-model="form[`${side}Table`]"
               filterable
+              :fit-input-width="true"
               placeholder="搜索并选择表"
               :disabled="formBusy"
               @change="changeTable(side)"
@@ -824,18 +935,34 @@ onBeforeUnmount(() => {
             <el-select
               v-model="form[`${side}Field`]"
               filterable
+              :fit-input-width="true"
+              popper-class="relation-field-options"
+              :filter-method="(query: string) => (fieldSearch[side] = query)"
+              @visible-change="fieldSearch[side] = ''"
               :disabled="!form[`${side}Table`] || formBusy"
               :loading="formBusy"
               placeholder="搜索字段名或业务备注"
             >
               <el-option
-                v-for="field in fieldOptions(form[`${side}Table`])"
+                v-for="field in fieldOptions(form[`${side}Table`], fieldSearch[side])"
                 :key="field.id"
                 :value="field.id"
-                :label="fieldLabel(field)"
+                :label="field.field_name"
                 :title="fieldLabel(field)"
-              />
+              >
+                <div class="field-option-name">{{ field.field_name }}</div>
+                <div class="field-option-note">
+                  {{ field.custom_comment?.trim() || '暂无业务备注' }}
+                </div>
+              </el-option>
             </el-select>
+            <p v-if="form[`${side}Field`]" class="field-note-preview">
+              {{
+                fields[form[`${side}Table`]]
+                  ?.find((field) => field.id === form[`${side}Field`])
+                  ?.custom_comment?.trim() || '暂无业务备注'
+              }}
+            </p>
           </el-form-item>
         </div>
       </el-form>
@@ -934,6 +1061,15 @@ onBeforeUnmount(() => {
   border: 2px dashed #19a887;
 }
 .selected-relation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  span {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .ed-button { min-width: 0; margin-left: 0; padding: 0; }
   position: absolute;
   left: 12px;
   right: 12px;
@@ -944,7 +1080,6 @@ onBeforeUnmount(() => {
   border-radius: 6px;
   overflow-wrap: anywhere;
   font-size: 12px;
-  pointer-events: none;
 }
 .relation-list {
   width: 300px;
@@ -1036,11 +1171,20 @@ onBeforeUnmount(() => {
 }
 .endpoint-form {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 16px;
   .ed-select {
     width: 100%;
   }
+}
+.field-note-preview {
+  margin: 8px 0 0;
+  max-height: 90px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  color: #738078;
+  font-size: 12px;
+  line-height: 1.6;
 }
 .dialog-hint {
   margin: 0 0 20px;
@@ -1066,6 +1210,33 @@ onBeforeUnmount(() => {
 @media (max-width: 1200px) {
   .relation-list {
     width: 240px;
+  }
+}
+</style>
+
+<style lang="less">
+.relation-field-options {
+  max-width: calc(100vw - 32px);
+  .ed-select-dropdown__item {
+    height: auto;
+    padding: 9px 12px;
+    line-height: 20px;
+    border-bottom: 1px solid #f0f3f2;
+  }
+  .field-option-name,
+  .field-option-note {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .field-option-name {
+    font-weight: 500;
+    color: #25342e;
+  }
+  .field-option-note {
+    font-size: 12px;
+    color: #7a857f;
+    font-weight: 400;
   }
 }
 </style>

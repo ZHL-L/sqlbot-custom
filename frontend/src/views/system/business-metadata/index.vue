@@ -210,6 +210,7 @@ onMounted(async () => {
           />
         </el-select>
         <el-button :disabled="!sourceId || loading" @click="load">刷新配置</el-button>
+        <el-button :disabled="!sourceId" @click="$router.push({ path: '/system/business-qa', query: { datasource: sourceId } })">运行问数测试</el-button>
       </div>
     </header>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />

@@ -67,6 +67,10 @@ function fixture({ failFields = false, failSave = false, empty = false } = {}) {
   class Cell {
     constructor(data, node) { this.data = JSON.parse(JSON.stringify(data)); this.id = String(data.id); this.node = node }
     isNode() { return this.node }
+    isEdge() { return !this.node }
+    attr() {} setZIndex() {} portProp() {}
+    getPorts() { return this.data.ports?.items || [] }
+    getVertices() { return this.data.vertices || [] }
     position() { return this.data.position }
     setPosition(value) { this.data.position = value }
     toJSON() { return this.data }
@@ -111,7 +115,7 @@ test('editor loads current metadata, paints filtered fields, and saves the compl
   for (const mode of ['noted', 'related', 'all']) {
     f.state.mode.value = mode; await vue.nextTick(); await f.state.save()
     const saved = f.saves.at(-1).cells
-    assert.deepEqual(saved.filter(c => c.shape === 'edge'), [{ ...edge, vertices: [] }])
+    assert.deepEqual(saved.filter(c => c.shape === 'edge'), [edge])
     assert.equal(saved.find(c => c.id === A).ports.length, 3)
   }
   f.unmounts.forEach(fn => fn())
@@ -131,7 +135,7 @@ test('form can add unnoted fields, rejects reverse duplicates, edits and deletes
   f.state.openEditor(newId); f.state.form.sourceField = 'note'; f.state.applyRelation()
   assert.equal(f.state.edges.value[1].source.port, 'note')
   f.state.removeRelation(newId); await f.state.save()
-  assert.deepEqual(f.saves[0].cells.filter(c => c.shape === 'edge'), [{ ...edge, vertices: [] }])
+  assert.deepEqual(f.saves[0].cells.filter(c => c.shape === 'edge'), [edge])
 })
 test('field load failure blocks saving, preventing overwrite with partial metadata', async () => {
   const f = fixture({ failFields: true }); await f.state.load(); await f.state.save()
@@ -188,16 +192,75 @@ test('cycles, parallel edges, orphaned references and disconnected tables have s
   const tall = tables.map(t => ({ ...t, height: t.height * 5 }))
   noOverlap(tall, model.layoutRelations(tall, relations))
 })
-test('edge terminals face each other and use orthogonal routing without old vertices', async () => {
+test('edge terminals face each other and use orthogonal routing and preserve vertices without labels', async () => {
   const f = fixture(); await f.state.load(); f.state.fit()
   const rendered = f.graphs[0].getCellById('e1').data
-  assert.equal(rendered.router.name, 'manhattan')
+  assert.equal(rendered.router.name, 'normal')
   assert.equal(rendered.connector.name, 'rounded')
-  assert.deepEqual(rendered.vertices, [])
+  assert.deepEqual(rendered.labels, [])
+  assert.deepEqual(rendered.vertices, edge.vertices)
   assert.notEqual(rendered.source.magnet, rendered.target.magnet)
   assert.equal(rendered.source.port, 'a')
   assert.equal(rendered.target.port, 'b')
   assert.deepEqual(model.edgeSides(edge, { [A]: { x: 0, y: 0 }, [B]: { x: 480, y: 0 } }), { source: 'right', target: 'left' })
+})
+
+test('selecting an edge reveals its filtered list entry and deletion clears selection', async () => {
+  const f = fixture(); await f.state.load()
+  f.state.search.value = 'no-match'; f.state.showList.value = false
+  let scrolled = false
+  f.state.relationItems.value = { querySelector: () => ({ scrollIntoView: () => { scrolled = true } }) }
+  f.state.selectRelation('e1'); await vue.nextTick()
+  assert.equal(f.state.showList.value, true)
+  assert.equal(f.state.search.value, '')
+  assert.equal(f.state.filteredRelations.value[0].id, 'e1')
+  assert.equal(scrolled, true)
+  f.state.removeRelation('e1')
+  assert.equal(f.state.selected.value, '')
+  assert.equal(f.state.edges.value.length, 0)
+})
+
+test('fit preserves manually arranged positions and does not mark the document dirty', async () => {
+  const f = fixture(); await f.state.load()
+  f.graphs[0].getCellById(A).setPosition({ x: 123, y: 456 })
+  f.state.fit()
+  assert.deepEqual(f.graphs[0].getCellById(A).position(), { x: 123, y: 456 })
+  assert.equal(f.state.dirty.value, false)
+  assert.deepEqual(f.state.fieldOptions(A, '业绩').map(field => field.id), ['note'])
+})
+
+test('selection is incremental; manual bend points survive layout, filters, saving and style reset', async () => {
+  const f = fixture(); await f.state.load()
+  const rendered = f.graphs[0].getCellById('e1')
+  f.state.selectRelation('e1')
+  assert.equal(f.graphs[0].getCellById('e1'), rendered)
+  rendered.data.vertices = [{ x: 400, y: 200 }, { x: 400, y: 300 }]
+  f.graphs[0].handlers['edge:change:vertices']({ edge: rendered })
+  f.state.arrange(); f.state.mode.value = 'all'; await vue.nextTick()
+  await f.state.save()
+  assert.deepEqual(f.saves[0].cells.find(c => c.id === 'e1').vertices, rendered.data.vertices)
+  f.state.setLineStyle('straight'); await f.state.save()
+  const saved = f.saves[1].cells.find(c => c.id === 'e1')
+  assert.deepEqual(saved.vertices, [])
+  assert.equal(saved.data.lineStyle, 'straight')
+  assert.equal(f.graphs[0].getCellById('e1').data.router.name, 'normal')
+})
+
+test('layout aligns connected field rows even when their indices differ', () => {
+  const positions = model.layoutRelations([
+    { id: 'a', height: 192, ports: ['x', 'y', 'z'] },
+    { id: 'b', height: 96, ports: ['p'] },
+  ], [{ source: { cell: 'a', port: 'z' }, target: { cell: 'b', port: 'p' } }])
+  assert.equal(positions.a.y + 2 * 48, positions.b.y)
+})
+
+test('automatic right-angle paths use explicit editable bends and respect manually removed bends', () => {
+  const a = { x: 300, y: 72 }, b = { x: 480, y: 120 }
+  assert.deepEqual(model.relationVertices({}, a, b), [{ x: 390, y: 72 }, { x: 390, y: 120 }])
+  assert.deepEqual(model.relationVertices({ data: { lineStyle: 'straight' } }, a, b), [])
+  assert.deepEqual(model.relationVertices({ data: { manualPath: true }, vertices: [] }, a, b), [])
+  const vertices = [{ x: 400, y: 72 }, { x: 400, y: 160 }, { x: 460, y: 160 }]
+  assert.deepEqual(model.relationVertices({ vertices }, a, b), vertices)
 })
 
 test('portable relation backup remaps IDs, preserves hidden edges and coordinates', () => {
@@ -209,6 +272,7 @@ test('portable relation backup remaps IDs, preserves hidden edges and coordinate
   assert.deepEqual(restored.edges[0].source,{cell:'new-a',port:'new-f1'})
   assert.deepEqual(restored.nodes[0].position,{x:10,y:20})
   assert.equal(restored.edges.length,1)
+  assert.deepEqual(restored.edges[0].vertices, edge.vertices)
   assert.throws(()=>model.importRelations(backup,tables,{[A]:[],[B]:latest[B]}),/字段缺失/)
   assert.throws(()=>model.importRelations({...backup,version:99},tables,latest),/版本/)
   assert.throws(()=>model.importRelations({...backup,relations:[...backup.relations,...backup.relations]},tables,latest),/重复关联/)

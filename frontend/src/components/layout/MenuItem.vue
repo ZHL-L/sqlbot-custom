@@ -1,6 +1,8 @@
 <script lang="ts">
 import { h, defineComponent } from 'vue'
 import { ElMenuItem, ElSubMenu, ElIcon } from 'element-plus-secondary'
+import 'element-plus-secondary/es/components/menu-item/style/css'
+import 'element-plus-secondary/es/components/sub-menu/style/css'
 import { useRouter, useRoute } from 'vue-router'
 import chat from '@/assets/svg/menu/icon_chat_filled.svg'
 import noChat from '@/assets/svg/menu/icon_chat_outlined.svg'

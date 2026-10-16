@@ -1,37 +1,35 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
-// @ts-expect-error eslint-disable-next-line @typescript-eslint/ban-ts-comment
-import Layout from '@/components/layout/index.vue'
 import LayoutDsl from '@/components/layout/LayoutDsl.vue'
 import SinglePage from '@/components/layout/SinglePage.vue'
-import login from '@/views/login/index.vue'
-import chat from '@/views/chat/index.vue'
-import DashboardEditor from '@/views/dashboard/editor/index.vue'
-import DashboardPreview from '@//views/dashboard/preview/SQPreviewSingle.vue'
-import Dashboard from '@/views/dashboard/index.vue'
-import Model from '@/views/system/model/Model.vue'
+const login = () => import('@/views/login/index.vue')
+const chat = () => import('@/views/chat/index.vue')
+const DashboardEditor = () => import('@/views/dashboard/editor/index.vue')
+const DashboardPreview = () => import('@//views/dashboard/preview/SQPreviewSingle.vue')
+const Dashboard = () => import('@/views/dashboard/index.vue')
+const Model = () => import('@/views/system/model/Model.vue')
 // import Embedded from '@/views/system/embedded/index.vue'
 // import SetAssistant from '@/views/system/embedded/iframe.vue'
-import SystemEmbedded from '@/views/system/embedded/Page.vue'
-import Variables from '@/views/system/variables/index.vue'
+const SystemEmbedded = () => import('@/views/system/embedded/Page.vue')
+const Variables = () => import('@/views/system/variables/index.vue')
 
-import assistantTest from '@/views/system/embedded/Test.vue'
-import assistant from '@/views/embedded/index.vue'
-import EmbeddedPage from '@/views/embedded/page.vue'
-import EmbeddedCommon from '@/views/embedded/common.vue'
-import Member from '@/views/system/member/index.vue'
-import Professional from '@/views/system/professional/index.vue'
-import Training from '@/views/system/training/index.vue'
-import Prompt from '@/views/system/prompt/index.vue'
-import Audit from '@/views/system/audit/index.vue'
-import Appearance from '@/views/system/appearance/index.vue'
-import Parameter from '@/views/system/parameter/index.vue'
-import Authentication from '@/views/system/authentication/index.vue'
-import Platform from '@/views/system/platform/index.vue'
-import Permission from '@/views/system/permission/index.vue'
-import User from '@/views/system/user/User.vue'
-import Workspace from '@/views/system/workspace/index.vue'
-import Page401 from '@/views/error/index.vue'
-import ChatPreview from '@/views/chat/preview.vue'
+const assistantTest = () => import('@/views/system/embedded/Test.vue')
+const assistant = () => import('@/views/embedded/index.vue')
+const EmbeddedPage = () => import('@/views/embedded/page.vue')
+const EmbeddedCommon = () => import('@/views/embedded/common.vue')
+const Member = () => import('@/views/system/member/index.vue')
+const Professional = () => import('@/views/system/professional/index.vue')
+const Training = () => import('@/views/system/training/index.vue')
+const Prompt = () => import('@/views/system/prompt/index.vue')
+const Audit = () => import('@/views/system/audit/index.vue')
+const Appearance = () => import('@/views/system/appearance/index.vue')
+const Parameter = () => import('@/views/system/parameter/index.vue')
+const Authentication = () => import('@/views/system/authentication/index.vue')
+const Platform = () => import('@/views/system/platform/index.vue')
+const Permission = () => import('@/views/system/permission/index.vue')
+const User = () => import('@/views/system/user/User.vue')
+const Workspace = () => import('@/views/system/workspace/index.vue')
+const Page401 = () => import('@/views/error/index.vue')
+const ChatPreview = () => import('@/views/chat/preview.vue')
 
 import { i18n } from '@/i18n'
 import { watchRouter } from './watch'
@@ -171,6 +169,12 @@ export const routes = [
         name: 'business-metadata',
         component: () => import('@/views/system/business-metadata/index.vue'),
         meta: { title: '业务口径', iconActive: 'ds', iconDeActive: 'noDs' },
+      },
+      {
+        path: 'business-qa',
+        name: 'business-qa',
+        component: () => import('@/views/system/business-qa/index.vue'),
+        meta: { title: '问数测试', iconActive: 'ds', iconDeActive: 'noDs' },
       },
       {
         path: 'sales-access',

@@ -4,7 +4,7 @@ from typing import List, Optional, Union, Dict, Any
 
 import orjson
 import sqlparse
-from sqlalchemy import and_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy import desc, func
 from sqlalchemy.orm import aliased
 
@@ -61,7 +61,8 @@ def list_chats(session: SessionDep, current_user: CurrentUser, *, include_status
     results = (
         session.query(Chat, sort_time.label('latest_record_time'))
         .outerjoin(latest_record_subq, Chat.id == latest_record_subq.c.chat_id)
-        .filter(and_(Chat.create_by == current_user.id, Chat.oid == oid))
+        .filter(and_(Chat.create_by == current_user.id, Chat.oid == oid,
+                     or_(Chat.chat_type.is_(None), Chat.chat_type != 'qa-test')))
         .order_by(sort_time.desc())
         .all()
     )
@@ -97,6 +98,7 @@ def list_recent_questions(session: SessionDep, current_user: CurrentUser, dataso
         .join(Chat, ChatRecord.chat_id == Chat.id)  # 关联Chat表
         .filter(
             Chat.datasource == datasource_id,  # 使用Chat表的datasource字段
+            or_(Chat.chat_type.is_(None), Chat.chat_type != 'qa-test'),
             ChatRecord.question.isnot(None),
             ChatRecord.create_by == current_user.id
         )

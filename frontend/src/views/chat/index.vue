@@ -463,7 +463,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, onActivated, onDeactivated, ref } from 'vue'
+defineOptions({ name: 'SQLBotChat' })
 import { Chat, chatApi, ChatInfo, type ChatMessage, ChatRecord } from '@/api/chat'
 import ChatRow from './ChatRow.vue'
 import ChartAnswer from './answer/ChartAnswer.vue'
@@ -617,6 +618,7 @@ let scrolling = false
 let userScrolledAway = false // 用户是否主动滚动离开底部
 
 const scrollBottom = () => {
+  if (!pageActive.value) return
   if (scrolling) return
   if (!isTyping.value && !getRecommendQuestionsLoading.value) {
     clearInterval(scrollTime)
@@ -1186,6 +1188,21 @@ function checkAfterVisible() {
   }
 }
 let time: number
+const pageActive = ref(true)
+let activatedOnce = false
+onActivated(() => {
+  pageActive.value = true
+  // A datasource's "start chat" link also works when returning to a cached page.
+  if (activatedOnce && props.startChatDsId) jumpCreatChat()
+  activatedOnce = true
+  nextTick(() => { if (!userScrolledAway) scrollBottom() })
+})
+onDeactivated(() => {
+  pageActive.value = false
+  floatPopoverVisible.value = false
+  clearInterval(scrollTime)
+  clearTimeout(scrollingTime)
+})
 onMounted(() => {
   time = setInterval(() => {
     checkAfterVisible()
