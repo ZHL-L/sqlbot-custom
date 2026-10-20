@@ -56,6 +56,24 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual(self.query("SELECT SUM(F_ND_SPLITAMTLC) FROM ND_T_OrderSplitEntry", scope),
                              [(1900,)])
 
+    def test_registration_address_labels_follow_authorized_orders(self):
+        self.db.executescript('''
+          ALTER TABLE dbo.T_SAL_ORDER ADD COLUMN F_ND_REGEISTADDRESS;
+          UPDATE dbo.T_SAL_ORDER SET F_ND_REGEISTADDRESS=CASE FID WHEN 1 THEN 71 ELSE 72 END;
+          CREATE TABLE dbo.T_BAS_ASSISTANTDATAENTRY_L(FENTRYID, FDATAVALUE, FLOCALEID);
+          INSERT INTO dbo.T_BAS_ASSISTANTDATAENTRY_L VALUES
+            (71,'Allowed address',2052),(72,'Other address',2052),(73,'Unused address',2052);
+        ''')
+        self.assertEqual(self.query('SELECT FDATAVALUE FROM T_BAS_ASSISTANTDATAENTRY_L'),
+                         [('Allowed address',)])
+        self.assertEqual(self.query('''SELECT a.FDATAVALUE, COUNT(*) FROM T_SAL_ORDER h
+          JOIN T_BAS_ASSISTANTDATAENTRY_L a ON a.FENTRYID=h.F_ND_REGEISTADDRESS
+          GROUP BY a.FDATAVALUE'''), [('Allowed address', 1)])
+        self.assertEqual(self.query('SELECT FDATAVALUE FROM T_BAS_ASSISTANTDATAENTRY_L WHERE FENTRYID=72'), [])
+        with self.assertRaises(SalesAccessDenied):
+            compile_scoped_sql('SELECT FDATAVALUE FROM T_BAS_ASSISTANTDATAENTRY_L',
+                               self.scope, catalog={'T_SAL_ORDER': ['FID']})
+
     def test_monthly_date_functions_keep_organization_filter(self):
         # SQLGlot normalizes DATEFROMPARTS and DATEDIFF datetime arguments to
         # DATE_FROM_PARTS and TIME_STR_TO_TIME; both appeared in real bot queries.

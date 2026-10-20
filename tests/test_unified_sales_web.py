@@ -163,6 +163,24 @@ class UnifiedWebTests(unittest.TestCase):
         self.assertEqual([f.field_name for f in selected['10']], ['FID','AMOUNT','JOIN_ID'])
         self.assertEqual(len(obj.fields), 5)
 
+    def test_prompt_field_reduction_does_not_remove_authorized_tables(self):
+        from apps.sales.schema import build_schema
+        def obj(tid, name, note):
+            return SimpleNamespace(schema='dbo', table=SimpleNamespace(id=tid,
+                table_name=name, custom_comment='', table_comment=''), fields=[
+                SimpleNamespace(id=tid, field_name='FENTRYID', field_type='int',
+                                custom_comment=note, field_comment='')])
+        objects = [obj(10, 'T_SAL_ORDER', '订单'),
+                   obj(20, 'T_BAS_ASSISTANTDATAENTRY_L', ''), obj(30, 'UNMAPPED', 'other')]
+        session = Mock()
+        session.get.return_value = SimpleNamespace(id=1, table_relation=[])
+        with patch('apps.datasource.crud.datasource.get_table_obj_by_ds', return_value=objects):
+            schema, tables = build_schema(session, self.user, SimpleNamespace(id=1),
+                                          SimpleNamespace(org_ids=(100101,)))
+        self.assertIn('T_BAS_ASSISTANTDATAENTRY_L', tables)
+        self.assertNotIn('UNMAPPED', tables)
+        self.assertNotIn('# Table: dbo.T_BAS_ASSISTANTDATAENTRY_L', schema)
+
     def test_notice_receipt_persists_without_granting_history_access(self):
         self.policy.bind(70, 21, self.policy.authorize(1, web_user_id=21, channel='web'), 'web')
         changed = dict(self.values, organizations=[100101])

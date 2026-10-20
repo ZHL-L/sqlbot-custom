@@ -59,7 +59,9 @@ def build_schema(session, user, ds, scope):
             lines.append(f'{tables[left[0]]}.{left[1]}={tables[right[0]]}.{right[1]}')
     if not tables:
         raise SalesQueryRejected('请先在网页配置业务字段备注或表关联')
-    return '\n'.join(lines), list(tables.values())
+    # Prompt field reduction must not redefine the execution allowlist. These
+    # objects have already passed enabled-table and organization-mapping checks.
+    return '\n'.join(lines), [obj.table.table_name for obj in objects]
 
 
 def load_query_catalog(ds, context):

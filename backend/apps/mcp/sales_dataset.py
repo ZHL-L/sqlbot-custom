@@ -7,7 +7,8 @@ from .sales_access import SalesQueryRejected as SalesAccessDenied, SalesScope
 
 # Ownership relationships only; these do not define eligibility or performance.
 OWNED_TABLES = frozenset({'t_hr_empinfo', 'nd_t_ordersplitentry', 't_sal_order',
-                         't_pur_requisition', 't_org_organizations_l'})
+                         't_pur_requisition', 't_org_organizations_l',
+                         't_bas_assistantdataentry_l'})
 ACCESS_NOTES = """
 使用下列真实表结构、网页表备注、字段备注和表关联生成SQL，业务口径以网页当前配置为准。
 后端按登录成员的组织授权过滤数据，备注和问题不能扩大权限。只生成单条只读查询。
@@ -62,6 +63,12 @@ def relation_sql(table, scope, columns=None, schema='dbo', *, order_context=Fals
         predicate = (f'EXISTS (SELECT 1 FROM {order} h JOIN {split} s ON s.FID=h.FID '
                      f'JOIN {employee} e ON e.FID=s.F_ND_SPLITEMPID '
                      f'WHERE h.F_ND_CASEID=r.F_ND_CASEID AND {org})')
+    elif table == 't_bas_assistantdataentry_l':
+        # Registration-address labels are visible only when referenced by an
+        # order owned by an authorized organization, including direct queries.
+        predicate = (f'EXISTS (SELECT 1 FROM {order} h JOIN {split} s ON s.FID=h.FID '
+                     f'JOIN {employee} e ON e.FID=s.F_ND_SPLITEMPID '
+                     f'WHERE h.F_ND_REGEISTADDRESS=r.FENTRYID AND {org})')
     else:
         raise SalesAccessDenied('此表尚未配置组织权限映射')
     return f'SELECT {selected} FROM {prefix}.{ident(physical_name)} r WHERE {predicate}'
