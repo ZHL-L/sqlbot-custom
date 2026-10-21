@@ -4,6 +4,7 @@ import type { ChatMessage } from '@/api/chat.ts'
 import { computed, nextTick, ref } from 'vue'
 import type { ChartTypes } from '@/views/chat/component/BaseChart.ts'
 import { useI18n } from 'vue-i18n'
+import { hasMixedUnits } from './charts/utils'
 
 const props = withDefaults(
   defineProps<{
@@ -81,6 +82,18 @@ const multiQuotaName = computed(() => {
 })
 
 const chartRef = ref()
+const selectedMetric = ref('')
+const separateMetrics = computed(() =>
+  props.chartType !== 'table' && hasMixedUnits(yAxis.value, props.data))
+const visibleYAxis = computed(() => {
+  if (!separateMetrics.value) return yAxis.value
+  return [yAxis.value.find(axis => axis.value === selectedMetric.value) || yAxis.value[0]!]
+    .map(axis => ({ ...axis, 'multi-quota': false }))
+})
+function selectMetric(value: string) {
+  selectedMetric.value = value
+  onTypeChange()
+}
 
 function onTypeChange() {
   nextTick(() => {
@@ -94,7 +107,7 @@ function getViewInfo() {
       columns: chartObject.value?.columns,
       type: props.chartType,
       xAxis: xAxis.value,
-      yAxis: yAxis.value,
+      yAxis: visibleYAxis.value,
       series: series.value,
       title: chartObject.value.title,
     },
@@ -117,6 +130,13 @@ defineExpose({
 
 <template>
   <div v-if="message.record?.chart" class="chart-base-container">
+    <div v-if="separateMetrics" class="metric-selector">
+      <span>数量与占比单位不同，分开查看</span>
+      <el-radio-group :model-value="visibleYAxis[0]?.value" @change="(value: string | number | boolean | undefined) => selectMetric(String(value))">
+        <el-radio-button v-for="metric in yAxis" :key="metric.value" :value="metric.value">{{ metric.name }}</el-radio-button>
+      </el-radio-group>
+    </div>
+    <div class="chart-body">
     <ChartComponent
       v-if="message.record.id && data?.length > 0"
       :id="id ?? 'default_chat_id'"
@@ -124,7 +144,7 @@ defineExpose({
       :type="chartType"
       :columns="chartObject?.columns"
       :x="xAxis"
-      :y="yAxis"
+      :y="visibleYAxis"
       :series="series"
       :data="data"
       :multi-quota-name="multiQuotaName"
@@ -132,14 +152,19 @@ defineExpose({
       :thousands-separator-list="thousandsSeparatorList"
     />
     <el-empty v-else :description="loadingData ? t('chat.loading_data') : t('chat.no_data')" />
+    </div>
   </div>
 </template>
 
 <style scoped lang="less">
 .chart-base-container {
+  display: flex;
+  flex-direction: column;
   height: 100%;
   width: 100%;
   border-radius: 12px;
   background: rgba(224, 224, 226, 0.29);
 }
+.chart-body { flex: 1; min-height: 0; }
+.metric-selector { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:8px 16px; background:white; font-size:12px; color:#646a73; }
 </style>

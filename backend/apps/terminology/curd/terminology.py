@@ -972,6 +972,31 @@ def to_xml_string(_dict: list[dict] | dict, root: str = 'terminologies') -> str:
     return pretty_xml
 
 
+def scoped_glossary(session, oid, datasource, advanced_application_id=None):
+    """Include small, explicitly scoped glossaries regardless of question wording.
+
+    Large glossaries retain retrieval; never silently truncate their definitions.
+    Global terms still use the existing keyword/embedding lookup.
+    """
+    if datasource is None and advanced_application_id is None:
+        return []
+    stmt = select(Terminology.word, Terminology.description).where(
+        Terminology.oid == oid, Terminology.enabled == True, Terminology.pid.is_(None))
+    params = {}
+    if advanced_application_id is not None:
+        stmt = stmt.where(Terminology.advanced_application == advanced_application_id)
+    else:
+        stmt = stmt.where(Terminology.advanced_application.is_(None),
+                          Terminology.specific_ds == True,
+                          text("datasource_ids @> jsonb_build_array(:glossary_ds)"))
+        params['glossary_ds'] = datasource
+    rows = session.execute(stmt.order_by(Terminology.id).limit(21), params).all()
+    if len(rows) > 20 or sum(len(r.word or '') + len(r.description or '') for r in rows) > 12000:
+        return []
+    return [{'words': [r.word], 'description': r.description}
+            for r in rows if r.word and r.description]
+
+
 def get_terminology_template(session: SessionDep, question: str, oid: Optional[int] = 1,
                              datasource: Optional[int] = None,
                              advanced_application_id: Optional[int] = None) -> tuple[str, list[dict]]:
@@ -987,8 +1012,8 @@ def get_terminology_template(session: SessionDep, question: str, oid: Optional[i
 
     # select_terminology_by_word 返回 list[dict]，每个 dict 结构：
     # {'words': ['销售', 'sales'], 'description': '...'}
-    seen_words = set()
-    _results = []
+    _results = scoped_glossary(session, oid, datasource, advanced_application_id)
+    seen_words = {word for item in _results for word in item['words']}
     for part in parts:
         for item in select_terminology_by_word(session, part, oid, datasource, advanced_application_id):
             item_words = set(item.get('words', [])) if isinstance(item, dict) else set()

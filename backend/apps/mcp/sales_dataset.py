@@ -1,5 +1,6 @@
 """Real-table SQL authorization. Business definitions come from web metadata."""
 import sqlglot
+from collections import deque
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
@@ -72,6 +73,62 @@ def relation_sql(table, scope, columns=None, schema='dbo', *, order_context=Fals
     else:
         raise SalesAccessDenied('此表尚未配置组织权限映射')
     return f'SELECT {selected} FROM {prefix}.{ident(physical_name)} r WHERE {predicate}'
+
+
+def related_scope_paths(table, catalog, relations):
+    """Find shortest trusted join paths to an ownership anchor; never use AI joins."""
+    graph = {}
+    for left, lf, right, rf in relations:
+        left, right = left.lower(), right.lower()
+        if (left not in catalog or right not in catalog
+                or lf.lower() not in {c.lower() for c in catalog[left]}
+                or rf.lower() not in {c.lower() for c in catalog[right]}):
+            continue
+        graph.setdefault(left, set()).add((lf, right, rf))
+        graph.setdefault(right, set()).add((rf, left, lf))
+    queue = deque([(table.lower(), [], {table.lower()})])
+    paths, shortest, visited = [], None, 0
+    while queue:
+        name, path, seen = queue.popleft()
+        visited += 1
+        if visited > 10000:
+            raise SalesAccessDenied('表关联路径过多，请管理员简化关联配置')
+        if shortest is not None and len(path) > shortest:
+            break
+        if name in OWNED_TABLES:
+            shortest = len(path)
+            paths.append(path)
+            continue
+        for field, target, target_field in sorted(graph.get(name, ())):
+            if target not in seen:
+                queue.append((target, path + [(field, target, target_field)], seen | {target}))
+    if not paths:
+        raise SalesAccessDenied(
+            f'表 {table} 已启用，但尚未配置通往订单或机构的关联路径，无法安全过滤机构数据；'
+            '请管理员在表关系管理中补充关联。')
+    return paths
+
+
+def related_relation_sql(table, scope, catalog, relations, schema, names):
+    predicates = []
+    for path in related_scope_paths(table, catalog, relations):
+        sources, conditions = [], []
+        previous = 'r'
+        for index, (field, target, target_field) in enumerate(path):
+            alias = f'scope_link_{index}'
+            # Every intermediate table uses only enabled, authorized columns.
+            source = (relation_sql(names[target], scope, catalog[target], schema)
+                      if target in OWNED_TABLES else
+                      f'SELECT {", ".join(ident(c) for c in catalog[target])} '
+                      f'FROM {ident(schema)}.{ident(names[target])}')
+            sources.append(f'({source}) {alias}')
+            conditions.append(f'{previous}.{ident(field)}={alias}.{ident(target_field)}')
+            previous = alias
+        predicates.append(f'EXISTS (SELECT 1 FROM {", ".join(sources)} WHERE '
+                          + ' AND '.join(conditions) + ')')
+    selected = ', '.join('r.' + ident(c) for c in catalog[table.lower()])
+    return (f'SELECT {selected} FROM {ident(schema)}.{ident(table)} r WHERE '
+            + '(' + ' OR '.join(predicates) + ')')
 
 
 def _rate_context(qs):
@@ -166,6 +223,8 @@ def _wrap_window(qs, table, scope, schema, columns):
 def compile_scoped_sql(sql, scope, *, catalog=None, schema='dbo'):
     """Validate and scope every real table read, including nested SQL branches."""
     organization_predicate(scope)
+    relations = getattr(catalog, 'scope_relations', ())
+    names = {k.lower(): k for k in catalog} if catalog is not None else {}
     catalog = {k.lower(): v for k, v in catalog.items()} if catalog is not None else None
     try:
         statements = sqlglot.parse(sql, read='tsql')
@@ -199,8 +258,8 @@ def compile_scoped_sql(sql, scope, *, catalog=None, schema='dbo'):
                         or (source.db and source.db.lower() != schema.lower()) or source.args.get('hints')
                         or (source.args.get('alias') and source.args['alias'].args.get('columns'))
                         or (catalog is not None and name not in catalog)
-                        or (name not in OWNED_TABLES and not (scope.org_ids is None and catalog is not None))):
-                    raise SalesAccessDenied('只允许查询已启用且具有组织权限映射的真实表')
+                        or (catalog is None and name not in OWNED_TABLES)):
+                    raise SalesAccessDenied('只允许查询当前数据源中已启用且有访问权限的真实表')
                 physical.append((qs, source))
         allowed_ids = {id(t) for _, t in physical}
         if not physical or any(id(t) not in allowed_ids | cte_refs for t in tree.find_all(exp.Table)):
@@ -214,8 +273,11 @@ def compile_scoped_sql(sql, scope, *, catalog=None, schema='dbo'):
                 if qs.expression is tree:
                     tree = outer
                 continue
-            trusted = sqlglot.parse_one(relation_sql(table.name, scope, columns, schema,
-                                                     order_context=mode == 'group'), read='tsql')
+            scoped_source = (
+                related_relation_sql(table.name, scope, catalog, relations, schema, names)
+                if scope.org_ids is not None and table.name.lower() not in OWNED_TABLES
+                else relation_sql(table.name, scope, columns, schema, order_context=mode == 'group'))
+            trusted = sqlglot.parse_one(scoped_source, read='tsql')
             alias = table.args.get('alias')
             table.replace(exp.Subquery(this=trusted, alias=alias.copy() if alias else
                                       exp.TableAlias(this=exp.to_identifier(table.name))))

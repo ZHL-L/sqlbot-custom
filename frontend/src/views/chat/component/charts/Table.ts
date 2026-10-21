@@ -7,11 +7,13 @@ import {
   type S2Options,
   type SortMethod,
   TableSheet,
+  TableColCell,
+  TableDataCell,
   type SortFuncParam,
 } from '@antv/s2'
 import { debounce, filter, includes } from 'lodash-es'
 import { i18n } from '@/i18n'
-import { formatNumber } from '@/views/chat/component/charts/utils.ts'
+import { formatNumber, formatPercent, isPercentValue } from '@/views/chat/component/charts/utils.ts'
 import '@antv/s2/dist/s2.min.css'
 
 const { t } = i18n.global
@@ -123,7 +125,7 @@ export class Table extends BaseChart {
             field: a.value,
             name: a.name,
             formatter: (value: any) => {
-              const formatted = a.formatNumber ? formatNumber(value) : value
+              const formatted = isPercentValue(value) ? formatPercent(value) : a.formatNumber ? formatNumber(value) : value
               return String(formatted)
             },
           }
@@ -132,6 +134,16 @@ export class Table extends BaseChart {
     }
 
     const sortState: Record<string, string> = {}
+    class AlignedHeaderCell extends TableColCell {
+      getTextStyle() {
+        return { ...super.getTextStyle(), textAlign: 'center' as const }
+      }
+    }
+    class AlignedDataCell extends TableDataCell {
+      getTextStyle() {
+        return { ...super.getTextStyle(), textAlign: 'center' as const }
+      }
+    }
 
     const handleSortClick = (params: any) => {
       const { meta } = params
@@ -160,6 +172,9 @@ export class Table extends BaseChart {
     const s2Options: S2Options = {
       width: 600,
       height: 360,
+      colCell: (node, spreadsheet, headerConfig) =>
+        new AlignedHeaderCell(node, spreadsheet, headerConfig),
+      dataCell: (meta, spreadsheet) => new AlignedDataCell(meta, spreadsheet),
       showDefaultHeaderActionIcon: false,
       headerActionIcons: [
         {

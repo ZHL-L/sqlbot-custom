@@ -1,7 +1,20 @@
 """Fresh web-managed metadata shared by web and WeCom questions."""
-from apps.mcp.sales_dataset import OWNED_TABLES, ACCESS_NOTES
+from apps.mcp.sales_dataset import ACCESS_NOTES
 from apps.mcp.sales_access import SalesQueryRejected
 import re
+
+
+OUTPUT_GRAIN_RULES = """
+【统计结果的输出粒度】
+先根据当前问题确定指标、时间范围和最终分组维度，再生成SQL；关联表的粒度、字段备注中的业务员计算示例和历史SQL，不决定最终输出粒度。
+“每个机构/各机构/按机构的业绩统计、业绩总额”默认以机构为最终分组，一家机构一行，输出机构名称和业绩金额；不要输出员工编号、员工姓名，也不要在最终结果按员工ID分组。
+业务员和拆分表可以参与机构归属、金额计算或权限过滤，也可以先在CTE中按业务员汇总，但最终必须再按机构稳定ID及名称汇总金额。机构同名不能合并为同一个机构。
+示例：“7月份每个机构的业绩统计”→按现有业务口径计算七月业绩，最终按机构汇总SUM(金额)；不是列出七月各业务员业绩后重复显示机构名称。
+只有用户要求“每个业务员、员工排名、人员明细、机构内各业务员”等人员维度时，才以人员为输出粒度；如要求“每个注册地内按机构统计”，则以注册地和机构组合为粒度，不能丢掉注册地。
+分组要求不改变业务指标、审核/确认日期口径、员工资格规则或机构权限，不自动引入公司注册产品筛选。业绩金额采用已有金额口径；公司注册数量采用已有数量口径，两者不能混用。
+汇总金额应先SUM再ROUND，避免逐人舍入导致总额误差；预先汇总的金额不可再关联一对多订单明细导致重复累计。
+输出前核对最外层SELECT和GROUP BY：每行是否对应用户要求的维度，是否意外带入了人员或订单明细。仅隐藏员工列、依赖图表再次聚合或使用DISTINCT，都不能代替正确的机构汇总。
+""".strip()
 
 
 def prompt_fields(objects, relations):
@@ -20,8 +33,26 @@ def prompt_fields(objects, relations):
 def metadata(session, user, ds, scope):
     from apps.datasource.crud.datasource import get_table_obj_by_ds
     objects = get_table_obj_by_ds(session, user, ds)
-    return [obj for obj in objects if obj.fields and
-            (scope.org_ids is None or obj.table.table_name.lower() in OWNED_TABLES)]
+    # Organization grants restrict records, not the enabled table catalog.
+    return [obj for obj in objects if obj.fields]
+
+
+class QueryCatalog(dict):
+    """Enabled/column-authorized metadata plus administrator-saved joins."""
+    def __init__(self, objects, relations):
+        super().__init__({obj.table.table_name: [f.field_name for f in obj.fields]
+                          for obj in objects})
+        endpoints = {(str(obj.table.id), str(f.id)): (obj.table.table_name, f.field_name)
+                     for obj in objects for f in obj.fields}
+        self.scope_relations = []
+        for edge in relations or []:
+            if edge.get('shape') != 'edge':
+                continue
+            source, target = edge.get('source', {}), edge.get('target', {})
+            left = endpoints.get((str(source.get('cell')), str(source.get('port'))))
+            right = endpoints.get((str(target.get('cell')), str(target.get('port'))))
+            if left and right and left[0] != right[0]:
+                self.scope_relations.append((*left, *right))
 
 
 def build_schema(session, user, ds, scope):
@@ -32,8 +63,8 @@ def build_schema(session, user, ds, scope):
         raise SalesQueryRejected('数据源不存在')
     objects = metadata(session, user, ds, scope)
     if not objects:
-        raise SalesQueryRejected('没有已启用且具有权限映射的数据表')
-    lines, tables, fields = [ACCESS_NOTES], {}, {}
+        raise SalesQueryRejected('没有已启用且有访问权限的数据表')
+    lines, tables, fields = [ACCESS_NOTES, OUTPUT_GRAIN_RULES], {}, {}
     selected = prompt_fields(objects, ds.table_relation or [])
     from .tables import ORGANIZATIONS
     labels = dict(ORGANIZATIONS)
@@ -42,9 +73,7 @@ def build_schema(session, user, ds, scope):
     lines.append(f'本次查询范围：{scope_text}。未指定机构的排名、前十、后十、零业绩等问题，均在此范围内统计；不要追问用户选择机构。后端强制执行权限过滤。')
     for obj in objects:
         table = obj.table
-        kept = selected[str(table.id)]
-        if not kept:
-            continue
+        kept = selected[str(table.id)] or obj.fields
         tables[str(table.id)] = table.table_name
         lines.append(f'# Table: {obj.schema}.{table.table_name}\n{table.custom_comment or table.table_comment or ""}')
         for field in kept:
@@ -60,7 +89,7 @@ def build_schema(session, user, ds, scope):
     if not tables:
         raise SalesQueryRejected('请先在网页配置业务字段备注或表关联')
     # Prompt field reduction must not redefine the execution allowlist. These
-    # objects have already passed enabled-table and organization-mapping checks.
+    # objects have already passed enabled-table and column permission checks.
     return '\n'.join(lines), [obj.table.table_name for obj in objects]
 
 
@@ -76,6 +105,6 @@ def load_query_catalog(ds, context):
         user = account_user(session, context.sqlbot_user, stored.oid)
         objects = metadata(session, user, stored, context.scope)
         if not objects:
-            raise SalesQueryRejected('没有已启用且具有权限映射的数据表')
-        return ({obj.table.table_name: [f.field_name for f in obj.fields] for obj in objects},
+            raise SalesQueryRejected('没有已启用且有访问权限的数据表')
+        return (QueryCatalog(objects, stored.table_relation),
                 objects[0].schema or 'dbo')

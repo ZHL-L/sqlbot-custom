@@ -1,5 +1,4 @@
 import type { ChartAxis, ChartData } from '@/views/chat/component/BaseChart.ts'
-import { endsWith, filter, replace } from 'lodash-es'
 
 /**
  * 为数值添加千分符，保持原有小数位数不变
@@ -37,6 +36,22 @@ export function formatNumber(value: any): string | number {
 interface CheckedData {
   isPercent: boolean
   data: Array<ChartData>
+}
+
+export function isPercentValue(value: unknown): boolean {
+  return typeof value === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*%$/.test(value.trim())
+}
+
+export function formatPercent(value: unknown): string {
+  const number = Number(String(value).trim().replace(/%$/, '').trim())
+  return Number.isFinite(number)
+    ? `${new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, useGrouping: false }).format(number)}%`
+    : String(value)
+}
+
+export function hasMixedUnits(axes: Array<{ value: string }>, data: ChartData[]): boolean {
+  const units = axes.map(axis => data.some(row => isPercentValue(row[axis.value])))
+  return units.some(Boolean) && units.some(unit => !unit)
 }
 
 export function getAxesWithFilter(axes: ChartAxis[]): {
@@ -109,54 +124,21 @@ export function processMultiQuotaData(
 }
 
 export function checkIsPercent(valueAxes: Array<ChartAxis>, data: Array<ChartData>): CheckedData {
-  const result: CheckedData = {
-    isPercent: false,
-    data: [],
-  }
-
-  // 深拷贝原始数据
-  for (let i = 0; i < data.length; i++) {
-    result.data.push({ ...data[i] })
-  }
-
-  // 检查是否有任何一个轴包含百分比数据
-  for (const valueAxis of valueAxes) {
-    const notEmptyData = filter(
-      data,
-      (d) =>
-        d &&
-        d[valueAxis.value] !== null &&
-        d[valueAxis.value] !== undefined &&
-        d[valueAxis.value] !== '' &&
-        d[valueAxis.value] !== 0 &&
-        d[valueAxis.value] !== '0'
-    )
-
-    if (notEmptyData.length > 0) {
-      const v = notEmptyData[0][valueAxis.value] + ''
-      if (endsWith(v.trim(), '%')) {
-        result.isPercent = true
-        break // 找到一个百分比轴就结束检查
+  const values = data.flatMap(row => valueAxes.map(axis => row[axis.value]))
+    .filter(value => value !== null && value !== undefined && value !== '')
+  return {
+    isPercent: values.length > 0 && values.every(isPercentValue),
+    data: data.map(row => {
+      const copy = { ...row }
+      for (const axis of valueAxes) {
+        const value = row[axis.value]
+        const percent = isPercentValue(value)
+        copy.sqlbot_value_percent = percent
+        if (value === null || value === undefined || value === '') continue
+        const number = Number(percent ? String(value).trim().slice(0, -1) : value)
+        copy[axis.value] = Number.isFinite(number) ? number : null
       }
-    }
+      return copy
+    }),
   }
-
-  // 如果发现任何百分比轴，处理所有轴的所有百分比数据
-  if (result.isPercent) {
-    for (let i = 0; i < data.length; i++) {
-      for (const valueAxis of valueAxes) {
-        const value = data[i][valueAxis.value]
-        if (value !== null && value !== undefined && value !== '') {
-          const strValue = String(value).trim()
-          if (endsWith(strValue, '%')) {
-            const formatValue = replace(strValue, '%', '')
-            const numValue = Number(formatValue)
-            result.data[i][valueAxis.value] = isNaN(numValue) ? 0 : numValue
-          }
-        }
-      }
-    }
-  }
-
-  return result
 }

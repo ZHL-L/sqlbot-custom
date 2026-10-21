@@ -178,8 +178,12 @@ class UnifiedWebTests(unittest.TestCase):
             schema, tables = build_schema(session, self.user, SimpleNamespace(id=1),
                                           SimpleNamespace(org_ids=(100101,)))
         self.assertIn('T_BAS_ASSISTANTDATAENTRY_L', tables)
-        self.assertNotIn('UNMAPPED', tables)
-        self.assertNotIn('# Table: dbo.T_BAS_ASSISTANTDATAENTRY_L', schema)
+        self.assertIn('UNMAPPED', tables)
+        self.assertIn('# Table: dbo.T_BAS_ASSISTANTDATAENTRY_L', schema)
+        with patch('apps.datasource.crud.datasource.get_table_obj_by_ds', return_value=objects):
+            _, all_tables = build_schema(session, self.user, SimpleNamespace(id=1),
+                                         SimpleNamespace(org_ids=None))
+        self.assertEqual(tables, all_tables)
 
     def test_notice_receipt_persists_without_granting_history_access(self):
         self.policy.bind(70, 21, self.policy.authorize(1, web_user_id=21, channel='web'), 'web')
@@ -339,8 +343,8 @@ class UnifiedWebTests(unittest.TestCase):
             employee.checked = False
             updateTable(session, employee)
             from apps.mcp.sales_access import SalesQueryRejected
-            with self.assertRaises(SalesQueryRejected):
-                build_schema(session, user, detached, scope)
+            _, remaining_tables = build_schema(session, user, detached, scope)
+            self.assertEqual(remaining_tables, ['T_SAL_ORDER'])
             catalog, schema_name = actual_query_catalog(detached, SimpleNamespace(sqlbot_user=1, scope=scope))
             self.assertEqual(catalog, {'T_SAL_ORDER': ['FID']})
             self.assertEqual(schema_name, 'dbo')

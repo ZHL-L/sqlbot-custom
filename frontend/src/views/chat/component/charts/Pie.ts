@@ -4,6 +4,7 @@ import type { G2Spec } from '@antv/g2'
 import {
   checkIsPercent,
   formatNumber,
+  formatPercent,
   getAxesWithFilter,
 } from '@/views/chat/component/charts/utils.ts'
 
@@ -53,7 +54,7 @@ export class Pie extends BaseG2Chart {
               position: 'spider',
               text: (data: any) => {
                 const v = y[0].formatNumber ? formatNumber(data[y[0].value]) : data[y[0].value]
-                return `${data[series[0].value]}: ${v}${_data.isPercent ? '%' : ''}`
+                return `${data[series[0].value]}: ${data.sqlbot_value_percent ? formatPercent(data[y[0].value]) : v}`
               },
             },
           ]
@@ -70,7 +71,7 @@ export class Pie extends BaseG2Chart {
             const v = y[0].formatNumber ? formatNumber(data[y[0].value]) : data[y[0].value]
             return {
               name: y[0].name,
-              value: `${v}${_data.isPercent ? '%' : ''}`,
+              value: data.sqlbot_value_percent ? formatPercent(data[y[0].value]) : String(v),
             }
           },
         ],

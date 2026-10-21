@@ -4,6 +4,7 @@ import type { G2Spec } from '@antv/g2'
 import {
   checkIsPercent,
   formatNumber,
+  formatPercent,
   getAxesWithFilter,
   processMultiQuotaData,
 } from '@/views/chat/component/charts/utils.ts'
@@ -99,7 +100,7 @@ export class Column extends BaseG2Chart {
           title: false, // y[0].name,
           labelFormatter: (value: any) => {
             const formatted = some(axes.y, 'formatNumber') ? formatNumber(value) : value
-            return String(formatted)
+            return _data.isPercent ? formatPercent(value) : String(formatted)
           },
         },
       },
@@ -128,12 +129,12 @@ export class Column extends BaseG2Chart {
             : data[series[0].value]
           return {
             name: s,
-            value: `${v}${_data.isPercent ? '%' : ''}`,
+            value: data.sqlbot_value_percent ? formatPercent(data[y[0].value]) : String(v),
           }
         } else {
           return {
             name: y[0].name,
-            value: `${v}${_data.isPercent ? '%' : ''}`,
+            value: data.sqlbot_value_percent ? formatPercent(data[y[0].value]) : String(v),
           }
         }
       },
@@ -150,7 +151,7 @@ export class Column extends BaseG2Chart {
                   return ''
                 }
                 const v = isFormat ? formatNumber(value) : value
-                return `${v}${_data.isPercent ? '%' : ''}`
+                return data.sqlbot_value_percent ? formatPercent(data[y[0].value]) : String(v)
               },
               position: (data: any) => {
                 if (data[y[0].value] < 0) {

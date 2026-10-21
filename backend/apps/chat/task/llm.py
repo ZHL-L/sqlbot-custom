@@ -405,7 +405,11 @@ class LLMService:
             if self.current_assistant.type == 1:
                 calculate_ds_id = None
         # 使用原始提取的关键词（未扩展）进行术语匹配，避免同义词重复查询
-        match_text = self.chat_question.extracted_keywords or self.chat_question.question
+        # Extracted nouns may omit a complete metric name. Keep the original
+        # question available to exact/semantic terminology retrieval as well.
+        match_text = self.chat_question.question
+        if self.chat_question.extracted_keywords:
+            match_text += ',' + self.chat_question.extracted_keywords
         if self.current_assistant and self.current_assistant.type == 1:
             self.chat_question.terminologies, term_list = get_terminology_template(_session,
                                                                                    match_text,

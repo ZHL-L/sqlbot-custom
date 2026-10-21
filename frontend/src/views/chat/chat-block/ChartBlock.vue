@@ -3,7 +3,6 @@ import type { ChatMessage } from '@/api/chat.ts'
 import DisplayChartBlock from '@/views/chat/component/DisplayChartBlock.vue'
 import ChartPopover from '@/views/chat/chat-block/ChartPopover.vue'
 import { computed, ref, watch } from 'vue'
-import { useClipboard } from '@vueuse/core'
 import { concat, filter, includes, map } from 'lodash-es'
 import type { ChartTypes } from '@/views/chat/component/BaseChart.ts'
 import ICON_BAR from '@/assets/svg/chart/icon_bar_outlined.svg'
@@ -11,18 +10,17 @@ import ICON_COLUMN from '@/assets/svg/chart/icon_dashboard_outlined.svg'
 import ICON_LINE from '@/assets/svg/chart/icon_chart-line.svg'
 import ICON_PIE from '@/assets/svg/chart/icon_pie_outlined.svg'
 import ICON_TABLE from '@/assets/svg/chart/icon_form_outlined.svg'
-import icon_sql_outlined from '@/assets/svg/icon_sql_outlined.svg'
+import icon_query_logic from '@/assets/svg/icon_query_logic.svg'
 import icon_export_outlined from '@/assets/svg/icon_export_outlined.svg'
 import icon_file_image_colorful from '@/assets/svg/icon_file-image_colorful.svg'
 import icon_file_excel_colorful from '@/assets/svg/icon_file-excel_colorful.svg'
 import icon_into_item_outlined from '@/assets/svg/icon_into-item_outlined.svg'
 import icon_window_max_outlined from '@/assets/svg/icon_window-max_outlined.svg'
 import icon_window_mini_outlined from '@/assets/svg/icon_window-mini_outlined.svg'
-import icon_copy_outlined from '@/assets/svg/icon_copy_outlined.svg'
 import ICON_STYLE from '@/assets/svg/icon_style-set_outlined.svg'
 import THOUSAND_SEPARATOR from '@/assets/svg/chart/icon-thousand-separator.svg'
 import { useI18n } from 'vue-i18n'
-import SQLComponent from '@/views/chat/component/SQLComponent.vue'
+import QueryLogic from '@/views/chat/component/QueryLogic.vue'
 import { useAssistantStore } from '@/stores/assistant'
 import AddViewDashboard from '@/views/dashboard/common/AddViewDashboard.vue'
 import html2canvas from 'html2canvas'
@@ -53,7 +51,6 @@ const props = withDefaults(
   }
 )
 
-const { copy } = useClipboard({ legacy: true })
 const loading = ref<boolean>(false)
 const { t } = useI18n()
 const addViewRef = ref(null)
@@ -278,13 +275,6 @@ function addToDashboard() {
   addViewRef.value?.optInit(recordeInfo)
 }
 
-function copyText() {
-  if (props.message?.record?.sql) {
-    copy(props.message.record.sql).then(() => {
-      ElMessage.success(t('embedded.copy_successful'))
-    })
-  }
-}
 
 const exportRef = ref()
 
@@ -514,10 +504,10 @@ function getBaseAxis() {
         </div>
 
         <div v-if="message?.record?.sql && showSQLBtn">
-          <el-tooltip effect="dark" :offset="8" :content="t('chat.show_sql')" placement="top">
-            <el-button class="tool-btn" text @click="showSql">
+          <el-tooltip effect="dark" :offset="8" content="查看查询逻辑" placement="top">
+            <el-button class="tool-btn" text aria-label="查看查询逻辑" @click="showSql">
               <el-icon size="16">
-                <icon_sql_outlined />
+                <icon_query_logic />
               </el-icon>
             </el-button>
           </el-tooltip>
@@ -653,23 +643,14 @@ function getBaseAxis() {
 
     <el-drawer
       v-model="sqlShow"
-      :size="!isCompletePage ? '100%' : '600px'"
-      :title="t('chat.show_sql')"
+      :size="!isCompletePage ? '100%' : 'min(960px, 100vw)'"
+      title="查询逻辑"
+      destroy-on-close
       direction="rtl"
       body-class="chart-sql-drawer-body"
     >
-      <div class="sql-block">
-        <SQLComponent
-          v-if="message.record?.sql"
-          :sql="message.record?.sql"
-          style="margin-top: 12px"
-        />
-        <el-button v-if="message.record?.sql" circle class="input-icon" @click="copyText">
-          <el-icon size="16">
-            <icon_copy_outlined />
-          </el-icon>
-        </el-button>
-      </div>
+      <QueryLogic v-if="sqlShow && message.record?.sql" :sql="message.record.sql" />
+      <el-empty v-else description="暂无可查看的 SQL" />
     </el-drawer>
   </div>
 </template>

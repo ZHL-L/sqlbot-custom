@@ -56,6 +56,80 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual(self.query("SELECT SUM(F_ND_SPLITAMTLC) FROM ND_T_OrderSplitEntry", scope),
                              [(1900,)])
 
+    def related_catalog(self):
+        from apps.sales.schema import QueryCatalog
+        self.db.executescript('''
+          ALTER TABLE dbo.T_SAL_ORDER ADD COLUMN FBILLTYPEID;
+          UPDATE dbo.T_SAL_ORDER SET FBILLTYPEID=FID;
+          CREATE TABLE dbo.T_BAS_BILLTYPE_L(FBILLTYPEID,FNAME);
+          INSERT INTO dbo.T_BAS_BILLTYPE_L VALUES(1,'Allowed type'),(2,'Other type');
+          CREATE TABLE dbo.T_SAL_ORDERENTRY(FID,FMATERIALID);
+          INSERT INTO dbo.T_SAL_ORDERENTRY VALUES(1,11),(1,11),(2,22);
+          CREATE TABLE dbo.T_BD_MATERIAL_L(FMATERIALID,FNAME);
+          INSERT INTO dbo.T_BD_MATERIAL_L VALUES(11,'Allowed product'),(22,'Other product');
+          CREATE TABLE dbo.Unconnected(FID);
+          INSERT INTO dbo.Unconnected VALUES(99);
+        ''')
+        definitions = [
+            ('T_SAL_ORDER', ['FID', 'FBILLTYPEID']),
+            ('T_BAS_BILLTYPE_L', ['FBILLTYPEID', 'FNAME']),
+            ('T_SAL_ORDERENTRY', ['FID', 'FMATERIALID']),
+            ('T_BD_MATERIAL_L', ['FMATERIALID', 'FNAME']),
+            ('Unconnected', ['FID'])]
+        objects = [SimpleNamespace(table=SimpleNamespace(id=i, table_name=name),
+            fields=[SimpleNamespace(id=f'{i}_{j}', field_name=field)
+                    for j, field in enumerate(fields)])
+            for i, (name, fields) in enumerate(definitions)]
+        def edge(a, af, b, bf):
+            return dict(shape='edge', source=dict(cell=str(a), port=f'{a}_{af}'),
+                        target=dict(cell=str(b), port=f'{b}_{bf}'))
+        edges = [edge(0, 1, 1, 0), edge(0, 0, 2, 0), edge(2, 1, 3, 0)]
+        return QueryCatalog(objects, edges), objects, edges
+
+    def test_saved_relations_scope_dictionary_and_multihop_product_without_duplicates(self):
+        catalog, _, _ = self.related_catalog()
+        def query(sql):
+            secured = compile_scoped_sql(sql, self.scope, catalog=catalog)
+            return self.db.execute(sqlglot.transpile(secured, read='tsql', write='sqlite')[0]).fetchall()
+        self.assertEqual(query('SELECT FNAME FROM T_BAS_BILLTYPE_L'), [('Allowed type',)])
+        self.assertEqual(query('SELECT FNAME FROM T_BD_MATERIAL_L'), [('Allowed product',)])
+        self.assertEqual(query('SELECT COUNT(*) FROM T_SAL_ORDER h JOIN T_BAS_BILLTYPE_L b '
+                               'ON h.FBILLTYPEID=b.FBILLTYPEID'), [(1,)])
+        self.assertEqual(query('SELECT COUNT(*) FROM T_SAL_ORDER h WHERE EXISTS '
+                               '(SELECT 1 FROM T_SAL_ORDERENTRY d JOIN T_BD_MATERIAL_L m '
+                               'ON d.FMATERIALID=m.FMATERIALID WHERE d.FID=h.FID)'), [(1,)])
+        self.assertEqual(query('WITH p AS (SELECT FNAME FROM T_BD_MATERIAL_L) SELECT * FROM p '
+                               'UNION ALL SELECT FNAME FROM T_BAS_BILLTYPE_L'),
+                         [('Allowed product',), ('Allowed type',)])
+        self.assertEqual(query('SELECT FNAME FROM T_BD_MATERIAL_L WHERE FMATERIALID=22 OR 1=1'),
+                         [('Allowed product',)])
+
+    def test_missing_disabled_or_untrusted_relations_never_open_member_data(self):
+        from apps.sales.schema import QueryCatalog
+        catalog, objects, edges = self.related_catalog()
+        for candidate, sql in [
+            (catalog, 'SELECT * FROM Unconnected'),
+            (dict(catalog), 'SELECT * FROM T_BD_MATERIAL_L'),
+            (QueryCatalog(objects[:2] + objects[3:], edges), 'SELECT * FROM T_BD_MATERIAL_L'),
+            (catalog, 'SELECT * FROM other.dbo.T_BD_MATERIAL_L')]:
+            with self.subTest(sql=sql), self.assertRaises(SalesAccessDenied):
+                compile_scoped_sql(sql, self.scope, catalog=candidate)
+        all_scope = SalesScope('all', 1, None)
+        secured = compile_scoped_sql('SELECT * FROM Unconnected', all_scope, catalog=catalog)
+        self.assertEqual(self.db.execute(sqlglot.transpile(secured, read='tsql', write='sqlite')[0]).fetchall(), [(99,)])
+
+    def test_relation_graph_handles_cycles_and_preserves_identifier_case(self):
+        from apps.sales.schema import QueryCatalog
+        catalog, objects, edges = self.related_catalog()
+        edges.append(dict(shape='edge', source=dict(cell='1', port='1_0'),
+                          target=dict(cell='3', port='3_0')))
+        secured = compile_scoped_sql('SELECT FNAME FROM T_BD_MATERIAL_L', self.scope,
+                                    catalog=QueryCatalog(objects, edges))
+        self.assertIn('[T_SAL_ORDERENTRY]', secured)
+        # Both two-hop paths remain scoped, and unused rows are not exposed.
+        self.assertEqual(self.db.execute(sqlglot.transpile(secured, read='tsql', write='sqlite')[0]).fetchall(),
+                         [('Allowed product',)])
+
     def test_registration_address_labels_follow_authorized_orders(self):
         self.db.executescript('''
           ALTER TABLE dbo.T_SAL_ORDER ADD COLUMN F_ND_REGEISTADDRESS;
