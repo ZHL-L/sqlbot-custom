@@ -14,10 +14,18 @@ RUN SQLBOT_MODERN_BUILD=${SQLBOT_MODERN_BUILD} npm run build
 
 FROM ${BUILD_BASE} AS backend
 WORKDIR /opt/sqlbot/app
+# Copy across the cache mount boundary instead of linking cached packages.
+ENV UV_CACHE_DIR=/root/.cache/uv UV_LINK_MODE=copy
+# Keep dependency resolution and installation independent of application code.
+# No uv.lock is committed yet; this layer generates and retains one alongside
+# the installed dependencies. Preserve the tested image/lock before release.
+COPY backend/pyproject.toml ./
+RUN --mount=type=cache,id=sqlbot-uv,target=/root/.cache/uv,sharing=locked \
+    uv sync --extra cpu --no-dev --no-install-project
 COPY backend/ ./
-# No backend/uv.lock is committed at present. First build resolves the ranges;
-# preserve the tested image and its generated uv.lock before release.
-RUN uv sync --extra cpu --no-dev
+# Reuse the generated lock and environment; only the local project changes.
+RUN --mount=type=cache,id=sqlbot-uv,target=/root/.cache/uv,sharing=locked \
+    uv sync --frozen --extra cpu --no-dev
 
 FROM ${BUILD_BASE} AS charts
 WORKDIR /opt/sqlbot/g2-ssr

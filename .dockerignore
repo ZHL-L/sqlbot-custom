@@ -19,6 +19,9 @@ deploy/server/runtime
 **/.mypy_cache
 **/.ruff_cache
 **/*.egg-info
+# The server build generates its lock in the dependency layer. Do not overwrite
+# it with an ignored developer-local lock when copying backend source.
+backend/uv.lock
 
 **/node_modules
 frontend/dist

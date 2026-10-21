@@ -62,6 +62,22 @@ docker compose build sqlbot
 
 构建目前沿用上游两种基础镜像的 latest 标签，后端也尚无已提交的 uv.lock。首个试运行镜像需要实际验收后固定：记录 `docker image inspect` 的 ID/RepoDigests，把生成的 `/opt/sqlbot/app/uv.lock` 导出保存，后续再固定基础镜像 digest 和后端锁文件。不能保证在不同日期重新构建会得到完全相同的依赖。
 
+### 后端增量构建（2026-10-21）
+
+后端先单独复制 `backend/pyproject.toml`，安装第三方依赖并生成 `uv.lock`；再复制业务代码，使用 `uv sync --frozen` 安装项目本身。只修改 Python 业务代码时，第一步应显示 `CACHED`，第二步沿用已安装的依赖和锁文件，不再重新解析全部依赖。uv 下载缓存也通过 BuildKit 缓存挂载保留，修改依赖后可复用仍适用的下载。开发机未跟踪的 `backend/uv.lock` 已从构建上下文排除，避免覆盖镜像依赖层生成的锁；以后正式提交锁文件时需要同步调整此规则及 Dockerfile。
+
+首次切换到这版 Dockerfile 需要建立新的依赖层缓存，仍可能较慢；新服务器、更换构建器、清理缓存、修改依赖或更新基础镜像也可能触发重新安装。不要用 `--no-cache` 进行日常更新。此优化不解决依赖源网络不可达问题，也不保证冷构建使用的依赖版本与旧镜像完全一致。
+
+在服务器仓库根目录拉取代码后构建，使用纯文本日志便于定位具体卡在哪一步：
+
+```bash
+git pull --ff-only origin main
+cd deploy/server
+docker compose --progress plain build sqlbot
+```
+
+构建完成后按下方维护流程更新容器；构建本身不会替换正在运行的服务。已启用企微时，更新 sqlbot 容器前先停止 wecom，待 sqlbot 健康后再重新创建 wecom。仅修改后端代码无需重新构建 wecom 或 PostgreSQL。
+
 ## 全新安装（推荐用于独立测试）
 
 完成上面的配置和构建后，直接启动，不需要本地备份：

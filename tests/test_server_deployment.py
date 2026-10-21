@@ -54,12 +54,14 @@ class DeploymentTests(unittest.TestCase):
                     values[key] = '7' if key.endswith('_ID') else 'test-$literal-' + 'x' * 40
             (self.root / 'config' / f'{name}.env').write_text('\n'.join(f'{k}={v}' for k,v in values.items()))
         shutil.copyfile(ROOT / '.env.example', self.root / '.env')
-        check_config.check(self.root)
+        check_config.check(self.root, with_bot=True)
         path = self.root / 'config/wecom.env'
         self.assertIn('$literal', check_config.read_env(path)['WECOM_SCOPE_KEY'])
         path.write_text(path.read_text().replace('WECOM_SCOPE_KEY=test-', 'WECOM_SCOPE_KEY=other-'))
+        # Web-only deployments deliberately do not validate the bot's key.
+        check_config.check(self.root)
         with self.assertRaisesRegex(ValueError, 'differs'):
-            check_config.check(self.root)
+            check_config.check(self.root, with_bot=True)
 
     def make_backup(self, filename='data/file/example.txt'):
         backup = self.root / 'backup'
