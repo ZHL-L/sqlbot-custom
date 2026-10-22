@@ -70,6 +70,17 @@ class ScopedBridgeTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ScopedClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_model_failure_preserves_notice_and_conversation(self):
+        cfg=replace(config(Path('unused')),sales_access=True,scope_key='k'*64)
+        client=SQLBot(cfg)
+        client._scoped_question=AsyncMock(return_value={'success':False,'error':'sales_model_unavailable',
+            'chat_id':43,'notice':{'type':'sales-notice','title':'暂时无法连接模型服务','message':'无需修改问题描述。'}})
+        chats=[]
+        with self.assertRaises(SalesQueryNotice) as caught:
+            await client.question('test',None,chats.append,userid='alice')
+        self.assertEqual(chats,[43])
+        self.assertIn('无需修改问题描述',caught.exception.text)
+
     async def test_employee_notices_are_forwarded_without_generic_failure(self):
         cfg=replace(config(Path('unused')),sales_access=True,scope_key='k'*64)
         client=SQLBot(cfg)

@@ -15,6 +15,7 @@ import pandas as pd
 import requests
 import sqlglot
 import sqlparse
+from openai import APIConnectionError
 from langchain.chat_models.base import BaseChatModel
 from langchain_community.utilities import SQLDatabase
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, BaseMessageChunk
@@ -1000,6 +1001,35 @@ class LLMService:
         self.record = save_sql_answer(session=_session, record_id=self.record.id,
                                       answer=orjson.dumps({'content': full_sql_text}).decode())
 
+    def generate_checked_sql(self, session: Session):
+        """Repair one rejected scoped SQL before any business query is executed."""
+        if not self.sales_context:
+            yield from self.generate_sql(session)
+            return
+        from apps.mcp.sales_access import SalesQueryRejected
+        from apps.mcp.sales_dataset import compile_scoped_sql
+        from apps.sales.schema import load_query_catalog
+        for attempt in range(2):
+            chunks = list(self.generate_sql(session))
+            answer = ''.join(chunk.get('content') or '' for chunk in chunks)
+            sql, _ = self.check_sql(session, answer, OperationEnum.GENERATE_SQL)
+            self.sales_context.validate(self.ds.id)
+            catalog, schema = load_query_catalog(self.ds, self.sales_context)
+            try:
+                compile_scoped_sql(sql, self.sales_context.scope, catalog=catalog, schema=schema)
+            except SalesQueryRejected as exc:
+                trigger_log_error(session, self.current_logs[OperationEnum.GENERATE_SQL])
+                if attempt:
+                    raise
+                self.sql_message.append(HumanMessage(
+                    '上一条SQL未执行，静态校验失败：' + str(exc) +
+                    '。请仅修正SQL结构，保持原问题、业务口径、时间范围和授权范围不变，'
+                    '重新返回完整JSON。不要引用子查询内部的别名，不要使用OPTION；'
+                    '拆分比例先在独立无筛选CTE中计算，再关联其他表并筛选。'))
+                continue
+            yield from chunks
+            return
+
     def generate_with_sub_sql(self, session: Session, sql, sub_mappings: list):
         sub_query = json.dumps(sub_mappings, ensure_ascii=False)
         self.chat_question.sql = sql
@@ -1510,7 +1540,7 @@ class LLMService:
             # generate sql
             if in_chat:
                 yield progress_event('sql')
-            sql_res = self.generate_sql(_session)
+            sql_res = self.generate_checked_sql(_session)
             full_sql_text = ''
             for chunk in sql_res:
                 full_sql_text += chunk.get('content')
@@ -1753,8 +1783,9 @@ class LLMService:
                 error_msg = orjson.dumps(sales_notice(e)).decode()
                 json_result.update(failure_response(e))
             elif self.sales_context and not isinstance(e, SingleMessageError):
-                error_msg = orjson.dumps(sales_notice(code='sales_query_failed')).decode()
-                json_result.update(failure_response(code='sales_query_failed'))
+                code = 'sales_model_unavailable' if isinstance(e, APIConnectionError) else 'sales_query_failed'
+                error_msg = orjson.dumps(sales_notice(code=code)).decode()
+                json_result.update(failure_response(code=code))
             elif isinstance(e, SingleMessageError):
                 error_msg = str(e)
             elif isinstance(e, SQLBotDBConnectionError):
@@ -1942,8 +1973,9 @@ class LLMService:
                 error_msg = orjson.dumps(sales_notice(e)).decode()
                 json_result.update(failure_response(e))
             elif self.sales_context and not isinstance(e, SingleMessageError):
-                error_msg = orjson.dumps(sales_notice(code='sales_query_failed')).decode()
-                json_result.update(failure_response(code='sales_query_failed'))
+                code = 'sales_model_unavailable' if isinstance(e, APIConnectionError) else 'sales_query_failed'
+                error_msg = orjson.dumps(sales_notice(code=code)).decode()
+                json_result.update(failure_response(code=code))
             elif isinstance(e, SingleMessageError):
                 error_msg = str(e)
             else:

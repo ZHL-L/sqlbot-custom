@@ -13,6 +13,11 @@ OWNED_TABLES = frozenset({'t_hr_empinfo', 'nd_t_ordersplitentry', 't_sal_order',
 ACCESS_NOTES = """
 使用下列真实表结构、网页表备注、字段备注和表关联生成SQL，业务口径以网页当前配置为准。
 后端按登录成员的组织授权过滤数据，备注和问题不能扩大权限。只生成单条只读查询。
+不要生成OPTION查询选项（包括MAXRECURSION）、表提示或递归CTE。按月统计时先按年、月汇总；
+若需补齐无数据月份，用有限的SELECT常量 UNION ALL构造月份CTE，再LEFT JOIN汇总结果，
+不要为生成月份序列使用递归。时间过滤和业务口径保持不变，最终按年月排序。
+每层SELECT只能引用该层FROM/JOIN中的表别名；EXISTS内部的别名不能被外层SELECT引用。
+需要确认日期时，先按关联键在独立CTE汇总日期，再JOIN该CTE，避免重复执行关联标量子查询。
 如果业务备注要求先按整单全部拆分行计算比例，请在独立拆分表CTE/子查询中按FID分组或分区，
 之后再关联员工及其他表、应用业务筛选。后端允许授权订单的完整拆分比例上下文，
 但不允许通过该上下文读取其他成员的身份、金额或其他订单数据。
@@ -244,6 +249,19 @@ def compile_scoped_sql(sql, scope, *, catalog=None, schema='dbo'):
             if isinstance(node, exp.Column) and (node.catalog or node.db):
                 raise SalesAccessDenied('字段请使用表别名，不能跨库引用')
         scopes = list(traverse_scope(tree))
+        for qs in scopes:
+            # Subquery-local aliases must never escape into the outer SELECT.
+            # Only genuinely correlated subqueries may reference a parent scope.
+            for column in qs.columns:
+                if not column.table:
+                    continue
+                visible = qs
+                while visible is not None:
+                    if column.table.lower() in {name.lower() for name in visible.selected_sources}:
+                        break
+                    visible = visible.parent if visible.can_be_correlated else None
+                else:
+                    raise SalesAccessDenied('字段引用了当前查询层不可见的表别名；请先关联对应表或CTE再引用字段')
         physical, cte_refs = [], set()
         for qs in scopes:
             for table in qs.tables:

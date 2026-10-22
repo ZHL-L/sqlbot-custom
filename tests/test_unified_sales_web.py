@@ -473,6 +473,36 @@ class UnifiedWebTests(unittest.TestCase):
             self.assertEqual(error.exception.detail, 'denied')
             probe.assert_not_called()
 
+    def test_generated_sql_repairs_invalid_alias_once_before_execution(self):
+        from apps.chat.task.llm import LLMService, OperationEnum
+        from apps.mcp.sales_access import SalesScope, SalesQueryRejected
+        service = LLMService.__new__(LLMService)
+        service.sales_context = SimpleNamespace(scope=SalesScope('alice', 1, (100101,)), validate=Mock())
+        service.ds = SimpleNamespace(id=1)
+        service.sql_message = []
+        service.current_logs = {OperationEnum.GENERATE_SQL: Mock()}
+        service.execute_sql = Mock()
+        bad = 'SELECT pr.F_ND_CONFIRMDATE FROM T_SAL_ORDER so'
+        good = 'SELECT so.FID FROM T_SAL_ORDER so'
+        for answers, rejected in [([bad, good], False), ([bad, bad], True)]:
+            service.generate_sql = Mock(side_effect=[[{'content': value}] for value in answers])
+            service.check_sql = Mock(side_effect=[(value, []) for value in answers])
+            with patch('apps.sales.schema.load_query_catalog', return_value=({'T_SAL_ORDER': ['FID']}, 'dbo')), \
+                 patch('apps.chat.task.llm.trigger_log_error'):
+                if rejected:
+                    with self.assertRaises(SalesQueryRejected):
+                        list(service.generate_checked_sql(Mock()))
+                else:
+                    self.assertEqual(list(service.generate_checked_sql(Mock())), [{'content': good}])
+            self.assertEqual(service.generate_sql.call_count, 2)
+            service.execute_sql.assert_not_called()
+        service.generate_sql = Mock(return_value=iter([{'content': good}]))
+        service.check_sql = Mock(return_value=(good, []))
+        service.sales_context.validate.side_effect = SalesAccessDenied()
+        with self.assertRaises(SalesAccessDenied):
+            list(service.generate_checked_sql(Mock()))
+        self.assertEqual(service.generate_sql.call_count, 1)
+
     def context(self):
         with Session(self.engine) as s:
             return guards.web_context(s, self.user, s.get(Chat, 70), allow_bind=True)

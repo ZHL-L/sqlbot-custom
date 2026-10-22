@@ -26,8 +26,17 @@ def format_result(result):
     if not all(isinstance(f, str) for f in fields):
         raise ValueError("invalid_fields")
     names = {f: f for f in fields}
-    axis = (result.get("chart") or {}).get("axis") or {}
-    axes = [axis.get("x", {})] + (axis.get("y") or [])
+    chart = result.get("chart") or {}
+    axis = chart.get("axis") or {}
+    # Table columns and grouping dimensions carry display names too.
+    # Both MCP chart schemas (role mapping / flat axis list) are accepted.
+    axes = list(chart.get("columns") or [])
+    if isinstance(axis, list):
+        axes.extend(axis)
+    elif isinstance(axis, dict):
+        for role in ("x", "y", "series"):
+            items = axis.get(role) or []
+            axes.extend([items] if isinstance(items, dict) else items)
     for item in axes:
         if isinstance(item, dict) and item.get("value") in names and item.get("name"):
             names[item["value"]] = item["name"]

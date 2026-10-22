@@ -56,6 +56,32 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual(self.query("SELECT SUM(F_ND_SPLITAMTLC) FROM ND_T_OrderSplitEntry", scope),
                              [(1900,)])
 
+    def test_subquery_alias_cannot_escape_but_outer_correlation_is_valid(self):
+        sql = '''SELECT pr.F_ND_CONFIRMDATE FROM T_SAL_ORDER so
+            WHERE EXISTS (SELECT 1 FROM T_PUR_REQUISITION pr WHERE pr.F_ND_CASEID=so.F_ND_CASEID)'''
+        with self.assertRaises(SalesAccessDenied):
+            compile_scoped_sql(sql, self.scope)
+        valid = '''SELECT so.FID FROM T_SAL_ORDER so WHERE EXISTS
+            (SELECT 1 FROM T_PUR_REQUISITION pr WHERE pr.F_ND_CASEID=so.F_ND_CASEID)'''
+        self.assertEqual(self.query(valid), [(1,)])
+
+    def test_sibling_cte_alias_is_not_a_visible_source(self):
+        with self.assertRaises(SalesAccessDenied):
+            compile_scoped_sql('WITH pr AS (SELECT F_ND_CONFIRMDATE FROM T_PUR_REQUISITION) '
+                               'SELECT pr.F_ND_CONFIRMDATE FROM T_SAL_ORDER so', self.scope)
+
+    def test_month_series_without_recursion_preserves_empty_months_and_scope(self):
+        self.db.create_function('MONTH', 1, lambda date: int(date[5:7]) if date else None)
+        months = ' UNION ALL '.join(f'SELECT {month} AS month_num' for month in range(1, 10))
+        rows = self.query(f'''WITH months AS ({months})
+            SELECT m.month_num, COUNT(o.FID)
+            FROM months m LEFT JOIN T_SAL_ORDER o ON MONTH(o.FDATE)=m.month_num
+                AND o.FDATE >= '2026-01-01' AND o.FDATE < '2026-10-01'
+            GROUP BY m.month_num ORDER BY m.month_num''')
+        self.assertEqual(rows, [(1, 1)] + [(month, 0) for month in range(2, 10)])
+        with self.assertRaises(SalesAccessDenied):
+            compile_scoped_sql('SELECT FID FROM T_SAL_ORDER OPTION (MAXRECURSION 100)', self.scope)
+
     def related_catalog(self):
         from apps.sales.schema import QueryCatalog
         self.db.executescript('''

@@ -42,10 +42,15 @@ class SalesNoticeTests(unittest.TestCase):
         self.assertIn('不代表你的组织权限被取消', response['notice']['message'])
 
     def test_internal_exception_details_never_enter_public_notice(self):
-        for code in ('sales_access_denied', 'sales_scope_changed', 'sales_query_failed', 'unknown'):
+        for code in ('sales_access_denied', 'sales_scope_changed', 'sales_query_failed', 'sales_model_unavailable', 'unknown'):
             notice = sales_notice(SalesAccessDenied('private host/password/SQL', code=code))
             self.assertNotIn('private', str(notice))
             self.assertEqual(notice['type'], 'sales-notice')
+
+    def test_model_connection_failure_does_not_blame_question_or_expose_details(self):
+        notice = sales_notice(code='sales_model_unavailable')
+        self.assertIn('模型服务', notice['title'])
+        self.assertIn('无需修改问题描述', notice['message'])
 
 
 if __name__ == '__main__': unittest.main()

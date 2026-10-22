@@ -8,6 +8,7 @@ const { getLineOptions } = require('./charts/line.js');
 const { getColumnOptions } = require('./charts/column.js');
 const { getBarOptions } = require('./charts/bar.js');
 const { readableCategoryOptions } = require('./charts/readable.js');
+const { readableGroupedOptions } = require('./charts/grouped.js');
 
 http.createServer((req, res) => {
     res.statusCode = 200,
@@ -53,7 +54,8 @@ function getOptions(type, axis, data) {
 async function GenerateCharts(obj) {
     const axis = JSON.parse(obj.axis);
     const data = JSON.parse(obj.data);
-    const options = readableCategoryOptions(getOptions(obj.type, axis, data), obj.type, axis, data, obj.title);
+    const base = readableCategoryOptions(getOptions(obj.type, axis, data), obj.type, axis, data, obj.title);
+    const options = readableGroupedOptions(base, obj.type, axis, data, obj.title);
     const chart = await createChart(options);
     try {
         chart.exportToFile(obj.path || 'chart');
