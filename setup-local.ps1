@@ -14,6 +14,7 @@ $nodePath = Join-Path $toolsPath 'node20'
 if (-not $PythonPath) {
     $pythonCandidates = @(
         $(if ($env:CONDA_PREFIX) { Join-Path $env:CONDA_PREFIX 'python.exe' }),
+        (Join-Path $root '.tools\python311\python.exe'),
         'D:\minaconda\envs\sqlbot1\python.exe'
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
     $PythonPath = $pythonCandidates | Select-Object -First 1
@@ -134,7 +135,21 @@ if ($RefreshDependencies -or -not (Test-Path -LiteralPath $g2Module)) {
         Pop-Location
     }
 } else {
-    Write-Host '      g2-ssr 依赖已存在' -ForegroundColor Green
+    Write-Host '      检查现有 g2-ssr 渲染依赖'
+}
+
+Push-Location (Join-Path $root 'g2-ssr')
+try {
+    & node -e "try { require('canvas').createCanvas(1, 1) } catch { process.exit(1) }"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host '      正在修复 canvas 原生组件 ...'
+        npm.cmd rebuild canvas --foreground-scripts
+        if ($LASTEXITCODE -ne 0) { throw 'canvas 原生组件修复失败。' }
+    }
+    & node -e "require('@antv/g2-ssr')"
+    if ($LASTEXITCODE -ne 0) { throw 'g2-ssr 渲染依赖加载失败。' }
+} finally {
+    Pop-Location
 }
 
 Write-Host ''

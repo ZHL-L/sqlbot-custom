@@ -257,7 +257,14 @@ def compile_scoped_sql(sql, scope, *, catalog=None, schema='dbo'):
                     continue
                 visible = qs
                 while visible is not None:
-                    if column.table.lower() in {name.lower() for name in visible.selected_sources}:
+                    source = next((source for alias, (_, source) in visible.selected_sources.items()
+                                   if alias.lower() == column.table.lower()), None)
+                    if source is not None:
+                        if catalog is not None and isinstance(source, exp.Table):
+                            fields = catalog.get(source.name.lower())
+                            if fields is not None and column.name.lower() not in {f.lower() for f in fields}:
+                                raise SalesAccessDenied(
+                                    f'{source.name}.{column.name} 不在已启用字段中，请按该表字段清单修正')
                         break
                     visible = visible.parent if visible.can_be_correlated else None
                 else:
@@ -272,6 +279,13 @@ def compile_scoped_sql(sql, scope, *, catalog=None, schema='dbo'):
                 if not isinstance(source, exp.Table):
                     continue
                 name = source.name.lower()
+                if (catalog is not None and isinstance(source.this, exp.Identifier)
+                        and not source.catalog and (not source.db or source.db.lower() == schema.lower())
+                        and name not in catalog and source.name.isidentifier() and len(name) <= 128):
+                    if source.db and any(cte.alias_or_name.lower() == name for cte in tree.find_all(exp.CTE)):
+                        raise SalesAccessDenied(
+                            f'{source.name} 已在 WITH 中定义；引用该临时结果时请去掉 {schema}. 前缀')
+                    raise SalesAccessDenied(f'表 {source.name} 不在当前账号可查询的表清单中，请核对表名、启用状态和访问权限')
                 if (not isinstance(source.this, exp.Identifier) or source.catalog
                         or (source.db and source.db.lower() != schema.lower()) or source.args.get('hints')
                         or (source.args.get('alias') and source.args['alias'].args.get('columns'))

@@ -13,6 +13,7 @@ export default defineConfig(({ mode }) => {
   console.info(env)
   return {
     base: './',
+    server: { port: 16173, strictPort: true },
     plugins: [
       vue(),
       AutoImport({

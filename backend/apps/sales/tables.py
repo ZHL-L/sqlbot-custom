@@ -1,3 +1,5 @@
+import re
+
 from sqlalchemy import (MetaData, Table, Column, Integer, BigInteger, String,
                         Boolean, JSON, UniqueConstraint)
 
@@ -41,3 +43,8 @@ ORGANIZATIONS = [
     (100155, '深圳公司'), (100156, '南京公司'), (264946, '广州公司'),
     (463217, '杭州公司'), (1545541, '成都公司'),
 ]
+
+
+def named_organization_ids(question):
+    return {oid for oid, name in ORGANIZATIONS if re.search(
+        re.escape(name.removesuffix('公司')) + r'\s*(?:销售组织|分公司|公司|机构|组织)', question)}

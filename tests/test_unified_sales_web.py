@@ -162,6 +162,25 @@ class UnifiedWebTests(unittest.TestCase):
         selected = prompt_fields([obj], [{'shape':'edge', 'source':{'cell':10,'port':3}, 'target':{'cell':20,'port':6}}])
         self.assertEqual([f.field_name for f in selected['10']], ['FID','AMOUNT','JOIN_ID'])
         self.assertEqual(len(obj.fields), 5)
+        selected = prompt_fields([obj], [], '查 UNUSED 的值')
+        self.assertEqual([f.field_name for f in selected['10']], ['FID', 'AMOUNT', 'UNUSED'])
+
+    def test_kingdee_schema_and_samples_use_the_same_fields(self):
+        from apps.datasource.crud.datasource import get_table_schema, get_tables_sample_data
+        fields = [SimpleNamespace(id=i, field_name=name, custom_comment=note,
+                  field_type='int', field_comment='') for i, name, note in
+                  [(1, 'FID', '订单主键'), (2, 'FCREATORID', '')]]
+        table = SimpleNamespace(id=10, table_name='T_SAL_ORDER', table_comment='',
+                                custom_comment='', embedding=None)
+        obj = SimpleNamespace(schema='dbo', table=table, fields=fields)
+        ds = SimpleNamespace(type='sqlServer', table_relation=[])
+        with patch('apps.datasource.crud.datasource.get_table_obj_by_ds', return_value=[obj]), \
+                patch('apps.datasource.crud.datasource.get_table_sample_data', return_value='[]') as sample:
+            schema, tables = get_table_schema(Mock(), self.user, ds, '订单业绩', embedding=False)
+            self.assertIn('FID:int', schema)
+            self.assertNotIn('FCREATORID', schema)
+            get_tables_sample_data(Mock(), self.user, ds, tables, '订单业绩')
+            self.assertEqual(sample.call_args.args[2], [fields[0]])
 
     def test_prompt_field_reduction_does_not_remove_authorized_tables(self):
         from apps.sales.schema import build_schema
@@ -180,6 +199,7 @@ class UnifiedWebTests(unittest.TestCase):
         self.assertIn('T_BAS_ASSISTANTDATAENTRY_L', tables)
         self.assertIn('UNMAPPED', tables)
         self.assertIn('# Table: dbo.T_BAS_ASSISTANTDATAENTRY_L', schema)
+        self.assertEqual(schema.count('(FENTRYID:int'), 2)
         with patch('apps.datasource.crud.datasource.get_table_obj_by_ds', return_value=objects):
             _, all_tables = build_schema(session, self.user, SimpleNamespace(id=1),
                                          SimpleNamespace(org_ids=None))
@@ -269,7 +289,7 @@ class UnifiedWebTests(unittest.TestCase):
         service.sales_context = Mock()
         service.ds = SimpleNamespace(id=1)
         service.current_user = self.user
-        service.chat_question = SimpleNamespace(db_schema='', sample_data='old')
+        service.chat_question = SimpleNamespace(db_schema='', sample_data='old', question='深圳公司指标')
         session = Mock()
         with patch('apps.chat.task.llm.build_sales_schema', side_effect=[
                 ("员工表备注：仅A参与", ['T_HR_EMPINFO']),
@@ -478,6 +498,7 @@ class UnifiedWebTests(unittest.TestCase):
         from apps.mcp.sales_access import SalesScope, SalesQueryRejected
         service = LLMService.__new__(LLMService)
         service.sales_context = SimpleNamespace(scope=SalesScope('alice', 1, (100101,)), validate=Mock())
+        service.chat_question = SimpleNamespace(question='查询销售订单')
         service.ds = SimpleNamespace(id=1)
         service.sql_message = []
         service.current_logs = {OperationEnum.GENERATE_SQL: Mock()}
@@ -503,9 +524,77 @@ class UnifiedWebTests(unittest.TestCase):
             list(service.generate_checked_sql(Mock()))
         self.assertEqual(service.generate_sql.call_count, 1)
 
+    def test_default_summary_repairs_organization_sql_on_kingdee_source(self):
+        from apps.chat.task.llm import LLMService, OperationEnum
+        from apps.sales.department_report import REPORT_COLUMNS
+        service = LLMService.__new__(LLMService)
+        service.sales_context = None
+        service.chat_question = SimpleNamespace(question='1~5月份指标完成情况及业绩汇总')
+        service.ds = SimpleNamespace(type='sqlServer')
+        service.table_name_list = ['T_SAL_ORDER', 'ND_V_ProductDepartment']
+        service.current_logs = {OperationEnum.GENERATE_SQL: Mock()}
+        service.sql_message = []
+        metrics = ', '.join('SUM(s.amount) AS ' + field for field in list(REPORT_COLUMNS)[1:])
+        correct = (f'SELECT p.FName AS product_dept_name, {metrics} FROM T_SAL_ORDER s '
+                   'JOIN ND_V_ProductDepartment p ON s.F_ND_PRODUCTDEPTID=p.FENTRYID GROUP BY p.FName')
+        wrong = correct.replace('ND_V_ProductDepartment', 'T_ORG_ORGANIZATIONS_L').replace(
+            's.F_ND_PRODUCTDEPTID=p.FENTRYID', 's.FSALEORGID=p.FORGID')
+        service.generate_sql = Mock(side_effect=[[{'content': wrong}], [{'content': correct}]])
+        service.check_sql = Mock(side_effect=[(wrong, []), (correct, [])])
+        with patch('apps.chat.task.llm.trigger_log_error'):
+            self.assertEqual(list(service.generate_checked_sql(Mock())), [{'content': correct}])
+        self.assertTrue(service.sql_message[0].sqlbot_system)
+
     def context(self):
         with Session(self.engine) as s:
             return guards.web_context(s, self.user, s.get(Chat, 70), allow_bind=True)
+
+    def test_qingdao_metrics_repair_two_columns_and_render_configured_table(self):
+        import json
+        from apps.chat.task.llm import LLMService, OperationEnum
+        from apps.datasource.models.datasource import CoreTable
+        from apps.sales.department_report import REPORT_COLUMNS
+
+        self.preview_fixture()
+        service = LLMService.__new__(LLMService)
+        service.current_user = self.user
+        service.chat_question = SimpleNamespace(question='青岛公司指标完成情况', expanded_keywords='', ai_modal_id=1,
+                                               chart_user_question=lambda *_: '展示结果')
+        service.sales_context = None
+        service.current_logs, service.sql_message, service.chart_message = {}, [], []
+        service.chat_question.ai_modal_name = 'fixture'
+        service.record = SimpleNamespace(id=71)
+        with Session(self.engine) as session, patch('apps.chat.task.llm.start_log'), \
+                patch('apps.chat.task.llm.end_log'), patch('apps.chat.task.llm.get_tables_sample_data'), \
+                patch('apps.chat.task.llm.get_table_schema', return_value=('', ['T_SAL_ORDER'])) as schema:
+            service.ds = session.get(CoreDatasource, 1)
+            order = session.get(CoreTable, 10)
+            order.custom_comment = ('问指定公司或机构的业绩、指标时，每个产品部门一行。'
+                                    '分别列出各产品部门的数量、收入、成本、特别奖励、毛利润、毛利润率。')
+            session.commit()
+            service.table_name_list = service.choose_table_schema(session)
+            self.assertFalse(schema.call_args.kwargs['embedding'])
+            self.assertEqual(service.org_report_columns, REPORT_COLUMNS)
+            bad = 'SELECT org AS 机构名称, SUM(amount) AS 业绩金额 FROM sales GROUP BY org'
+            metrics = ', '.join(f'SUM(s.{key}) AS {key}' for key in list(REPORT_COLUMNS)[1:])
+            good = (f'SELECT p.FName AS product_dept_name, {metrics} FROM T_SAL_ORDER s '
+                    'JOIN ND_V_ProductDepartment p ON p.FENTRYID=s.F_ND_PRODUCTDEPTID '
+                    'WHERE s.FSALEORGID=100101 GROUP BY p.FName')
+            service.generate_sql = Mock(side_effect=[[{'content': bad}], [{'content': good}]])
+            service.check_sql = Mock(side_effect=[(bad, []), (good, [])])
+            service.current_logs[OperationEnum.GENERATE_SQL] = Mock()
+            with patch('apps.chat.task.llm.trigger_log_error'), patch('apps.chat.task.llm.save_chart_answer'):
+                self.assertEqual(list(service.generate_checked_sql(session)), [{'content': good}])
+                self.assertIn('100101', service.sql_message[0].content)
+                self.assertIn('数量', service.sql_message[-1].content)
+                chart, = service.generate_chart(session, fields=list(REPORT_COLUMNS))
+                columns = json.loads(chart['content'])['columns']
+                self.assertEqual([c['name'] for c in columns], list(REPORT_COLUMNS.values()))
+
+            order.custom_comment = order.custom_comment.replace('数量、收入、成本、特别奖励、毛利润、毛利润率', '收入')
+            session.commit()
+            service.choose_table_schema(session)
+            self.assertEqual(list(service.org_report_columns.values()), ['产品部门', '收入'])
 
     def test_history_status_explains_revocation_without_exposing_hidden_records(self):
         self.context()

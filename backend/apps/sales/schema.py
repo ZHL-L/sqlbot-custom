@@ -7,6 +7,8 @@ import re
 OUTPUT_GRAIN_RULES = """
 【统计结果的输出粒度】
 先根据当前问题确定指标、时间范围和最终分组维度，再生成SQL；关联表的粒度、字段备注中的业务员计算示例和历史SQL，不决定最终输出粒度。
+指标完成情况、业绩汇总未指定机构和业务维度时，默认按销售订单的产品部门汇总。比如“1~5月份指标完成情况及业绩汇总”是该期间每个产品部门一行。
+指定机构的筛选方式和默认分组维度以当前数据源的销售订单表备注为准。
 “每个机构/各机构/按机构的业绩统计、业绩总额”默认以机构为最终分组，一家机构一行，输出机构名称和业绩金额；不要输出员工编号、员工姓名，也不要在最终结果按员工ID分组。
 业务员和拆分表可以参与机构归属、金额计算或权限过滤，也可以先在CTE中按业务员汇总，但最终必须再按机构稳定ID及名称汇总金额。机构同名不能合并为同一个机构。
 示例：“7月份每个机构的业绩统计”→按现有业务口径计算七月业绩，最终按机构汇总SUM(金额)；不是列出七月各业务员业绩后重复显示机构名称。
@@ -17,14 +19,16 @@ OUTPUT_GRAIN_RULES = """
 """.strip()
 
 
-def prompt_fields(objects, relations):
+def prompt_fields(objects, relations, question=''):
     """Reduce model context only; execution authorization keeps the full catalog."""
     endpoints = {(str(e.get(side, {}).get('cell')), str(e.get(side, {}).get('port')))
                  for e in relations if e.get('shape') == 'edge' for side in ('source', 'target')}
     notes = '\n'.join([obj.table.custom_comment or '' for obj in objects] +
-                      [f.custom_comment or '' for obj in objects for f in obj.fields])
-    references = set(re.findall(r'[A-Za-z_][A-Za-z_0-9]*', notes.lower()))
-    return {str(obj.table.id): [f for f in obj.fields if
+                      [f.custom_comment or '' for obj in objects for f in obj.fields or []])
+    if not notes.strip() and not endpoints:
+        return {str(obj.table.id): obj.fields or [] for obj in objects}
+    references = set(re.findall(r'[a-z_][a-z_0-9]*', (notes + '\n' + (question or '')).lower()))
+    return {str(obj.table.id): [f for f in obj.fields or [] if
             (f.custom_comment or '').strip() or
             (str(obj.table.id), str(f.id)) in endpoints or f.field_name.lower() in references]
             for obj in objects}
@@ -55,7 +59,7 @@ class QueryCatalog(dict):
                 self.scope_relations.append((*left, *right))
 
 
-def build_schema(session, user, ds, scope):
+def build_schema(session, user, ds, scope, question=''):
     from apps.datasource.models.datasource import CoreDatasource
     # Relations can be edited while a chat object still holds an old datasource.
     ds = session.get(CoreDatasource, ds.id, populate_existing=True)
@@ -65,7 +69,7 @@ def build_schema(session, user, ds, scope):
     if not objects:
         raise SalesQueryRejected('没有已启用且有访问权限的数据表')
     lines, tables, fields = [ACCESS_NOTES, OUTPUT_GRAIN_RULES], {}, {}
-    selected = prompt_fields(objects, ds.table_relation or [])
+    selected = prompt_fields(objects, ds.table_relation or [], question)
     from .tables import ORGANIZATIONS
     labels = dict(ORGANIZATIONS)
     scope_text = '全部已授权组织' if scope.org_ids is None else '、'.join(
@@ -73,7 +77,7 @@ def build_schema(session, user, ds, scope):
     lines.append(f'本次查询范围：{scope_text}。未指定机构的排名、前十、后十、零业绩等问题，均在此范围内统计；不要追问用户选择机构。后端强制执行权限过滤。')
     for obj in objects:
         table = obj.table
-        kept = selected[str(table.id)] or obj.fields
+        kept = selected[str(table.id)]
         tables[str(table.id)] = table.table_name
         lines.append(f'# Table: {obj.schema}.{table.table_name}\n{table.custom_comment or table.table_comment or ""}')
         for field in kept:

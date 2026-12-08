@@ -1,7 +1,8 @@
 """Safe, actionable notices shared by web and authenticated MCP responses."""
 import re
-from apps.mcp.sales_access import SalesAccessDenied
-from .tables import ORGANIZATIONS
+from apps.mcp.sales_access import SalesAccessDenied, SalesQueryRejected
+from common.error import ParseSQLResultError, SQLBotDBConnectionError
+from .tables import ORGANIZATIONS, named_organization_ids
 
 MESSAGES = {
     'sales_access_denied': ('暂未开通销售问数权限',
@@ -18,6 +19,8 @@ MESSAGES = {
         '生成的查询未通过校验，本次没有执行该查询。请稍后重试；如果持续失败，请联系管理员排查查询生成规则。这不代表你的组织权限被取消。'),
     'sales_query_failed': ('这次查询暂未完成',
         '请稍后重新提问，或把时间范围和统计指标说得更具体。如果仍然失败，请联系管理员协助排查。'),
+    'sales_datasource_unavailable': ('业务数据源连接失败',
+        '生成 SQL 前的数据源连接检查失败。请检查 SQLBot 后端到数据库的网络和端口，并在数据源配置中重新校验连接。'),
     'sales_model_unavailable': ('暂时无法连接模型服务',
         '模型服务连接失败或超时，暂时无法继续处理查询。请稍后重试；如果持续失败，请管理员检查模型服务及代理连接。无需修改问题描述。'),
 }
@@ -25,8 +28,26 @@ MESSAGES = {
 
 def sales_notice(exc=None, *, code=None):
     key = code or getattr(exc, 'code', 'sales_access_denied')
+    if key == 'sales_query_failed' and isinstance(exc, SQLBotDBConnectionError):
+        key = 'sales_datasource_unavailable'
     key = key if key in MESSAGES else 'sales_access_denied'
     title, message = MESSAGES[key]
+    if key == 'sales_query_unsupported' and isinstance(exc, SalesQueryRejected) and str(exc):
+        title, message = 'SQL 校验失败', str(exc)
+    elif key == 'sales_query_failed' and isinstance(exc, ParseSQLResultError):
+        detail = str(exc)
+        number = re.match(r"^\((\d{1,6}),", detail)
+        title = f'数据库执行失败（错误 {number[1]}）' if number else '数据库执行失败'
+        message = '数据库未能执行生成的 SQL。请按本条提问时间查看后端执行日志。'
+        invalid_column = re.search(r"Invalid column name '([\w@$#]{1,128})'", detail, re.I)
+        if invalid_column:
+            message = f'SQL Server 无法识别列名 {invalid_column[1]}。请核对该字段所属的表及字段名。'
+        elif number and number[1] == '245':
+            conversion = re.search(
+                r"converting the (\w{1,32}) value .*? to data type (\w{1,32})\b", detail, re.I | re.S)
+            reason = (f'无法将 {conversion[1]} 类型的值转换为 {conversion[2]}' if conversion
+                      else '字段值无法转换为查询要求的数据类型')
+            message = f'{reason}。请检查 SQL 中参与关联、比较或转换的字段类型。'
     allowed = getattr(exc, 'allowed_orgs', None)
     if allowed is not None:
         names = dict(ORGANIZATIONS)
@@ -46,7 +67,6 @@ def check_question_scope(question, scope):
     # filtering remains the security boundary for all other phrasings and aliases.
     if scope.org_ids is None:
         return
-    requested = {oid for oid, name in ORGANIZATIONS if re.search(
-        re.escape(name.removesuffix('公司')) + r'\s*(?:销售组织|分公司|公司|机构|组织)', question)}
+    requested = named_organization_ids(question)
     if requested - set(scope.org_ids):
         raise SalesAccessDenied(code='sales_org_denied', allowed_orgs=scope.org_ids)

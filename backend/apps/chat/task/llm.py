@@ -19,7 +19,7 @@ from openai import APIConnectionError
 from langchain.chat_models.base import BaseChatModel
 from langchain_community.utilities import SQLDatabase
 from langchain_core.messages import BaseMessage, HumanMessage, AIMessage, BaseMessageChunk
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.orm import sessionmaker, scoped_session
 from sqlbot_xpack.config.model import SysArgModel
 from sqlbot_xpack.custom_prompt.curd.custom_prompt import find_custom_prompts
@@ -43,7 +43,7 @@ from apps.data_training.curd.data_training import get_training_template
 from apps.datasource.crud.datasource import get_table_schema, get_tables_sample_data
 from apps.datasource.crud.permission import get_row_permission_filters, is_normal_user
 from apps.datasource.embedding.ds_embedding import get_ds_embedding
-from apps.datasource.models.datasource import CoreDatasource
+from apps.datasource.models.datasource import CoreDatasource, CoreTable
 from apps.db.db import exec_sql, get_version, check_connection, get_sqlglot_dialect
 from apps.system.crud.aimodel_manage import get_ai_model_list_by_workspace
 from apps.system.crud.assistant import AssistantOutDs, AssistantOutDsFactory, get_assistant_ds
@@ -55,6 +55,11 @@ from apps.terminology.curd.terminology import get_terminology_template
 from common.core.config import settings
 from apps.mcp.sales_gateway import ScopeStore, DEFAULT_STATE
 from apps.sales.schema import build_schema as build_sales_schema
+from apps.sales.department_report import (
+    DEPARTMENT_GRAIN, ORDER_COST_RULES, REPORT_COLUMNS, is_department_report,
+    annual_order_source, configured_org_columns, named_summary_question, org_filter_instruction,
+    report_table, uses_department_grain, validate_department_sql,
+)
 from apps.chat.progress import progress_event
 from apps.mcp.sales_access import SalesAccessDenied
 from apps.sales.notices import sales_notice, failure_response, check_question_scope
@@ -113,6 +118,8 @@ class LLMService:
     current_user: CurrentUser
     current_assistant: Optional[CurrentAssistant] = None
     out_ds_instance: Optional[AssistantOutDs] = None
+    org_report_columns: dict[str, str] | None = None
+    annual_report_source: str | None = None
     change_title: bool = False
 
     generate_sql_logs: List[ChatLog]
@@ -567,10 +574,22 @@ class LLMService:
         return False, result_text
 
     def choose_table_schema(self, _session: Session):
+        self.org_report_columns = None
+        self.annual_report_source = None
+        if (isinstance(self.ds, CoreDatasource) and self.ds.type == 'sqlServer'
+                and named_summary_question(self.chat_question.question)):
+            notes = _session.execute(select(CoreTable.custom_comment, CoreTable.table_comment).where(
+                CoreTable.ds_id == self.ds.id, CoreTable.checked.is_(True),
+                func.lower(CoreTable.table_name) == 't_sal_order')).first()
+            if notes:
+                note = notes[0] or notes[1] or ''
+                self.org_report_columns = configured_org_columns(note)
+                if self.org_report_columns and re.search(r'以\s*T_PUR_REQUISITION\.FAPPROVEDATE[（(]审核日期[）)]筛选期间', note, re.I):
+                    self.annual_report_source = annual_order_source(self.chat_question.question, datetime.now().year)
         if self.sales_context:
             self.sales_context.validate(self.ds.id)
             self.chat_question.db_schema, tables = build_sales_schema(
-                _session, self.current_user, self.ds, self.sales_context.scope)
+                _session, self.current_user, self.ds, self.sales_context.scope, self.chat_question.question)
             self.chat_question.sample_data = ""
             return tables
         self.current_logs[OperationEnum.CHOOSE_TABLE] = start_log(session=_session,
@@ -587,6 +606,7 @@ class LLMService:
             current_user=self.current_user,
             ds=self.ds,
             question=self.chat_question.question,
+            embedding=not self.org_report_columns,
             keywords=keywords)
 
         # Get sample data for all tables
@@ -595,7 +615,7 @@ class LLMService:
                 session=_session,
                 current_user=self.current_user,
                 ds=self.ds,
-                table_list=tables)
+                table_list=tables, question=self.chat_question.question)
 
         self.current_logs[OperationEnum.CHOOSE_TABLE] = end_log(session=_session,
                                                                 log=self.current_logs[OperationEnum.CHOOSE_TABLE],
@@ -727,7 +747,7 @@ class LLMService:
         # get schema
         if self.ds and not self.chat_question.db_schema:
             self.chat_question.db_schema, tables = build_sales_schema(
-                _session, self.current_user, self.ds, self.sales_context.scope) if self.sales_context else self.out_ds_instance.get_db_schema(
+                _session, self.current_user, self.ds, self.sales_context.scope, self.chat_question.question) if self.sales_context else self.out_ds_instance.get_db_schema(
                 self.ds.id, self.chat_question.question) if self.out_ds_instance else get_table_schema(
                 session=_session,
                 current_user=self.current_user, ds=self.ds,
@@ -1001,22 +1021,47 @@ class LLMService:
         self.record = save_sql_answer(session=_session, record_id=self.record.id,
                                       answer=orjson.dumps({'content': full_sql_text}).decode())
 
+    def uses_sales_report_rules(self):
+        return bool(self.sales_context) or (self.ds.type == 'sqlServer' and any(
+            name.lower() == 't_sal_order' for name in self.table_name_list))
+
     def generate_checked_sql(self, session: Session):
-        """Repair one rejected scoped SQL before any business query is executed."""
-        if not self.sales_context:
+        """Check sales scope and requested report grain before executing a query."""
+        question = self.chat_question.question
+        columns = self.org_report_columns or REPORT_COLUMNS
+        department_grain = (bool(self.org_report_columns) or uses_department_grain(question)) and self.uses_sales_report_rules()
+        if not (self.sales_context or department_grain):
             yield from self.generate_sql(session)
             return
         from apps.mcp.sales_access import SalesQueryRejected
         from apps.mcp.sales_dataset import compile_scoped_sql
         from apps.sales.schema import load_query_catalog
+        department_report = department_grain and (bool(self.org_report_columns) or is_department_report(question))
+        if department_grain:
+            rules = DEPARTMENT_GRAIN + ORDER_COST_RULES
+            if self.org_report_columns:
+                rules += org_filter_instruction(question)
+            if self.annual_report_source:
+                rules += ('\n原样复制以下年度订单集定义。最终 SELECT 直接 FROM report_orders，'
+                          '以其 FID 关联按单汇总的数量、收入和成本，以其产品部门键关联部门。'
+                          '其他位置不再限定机构或期间，普通应付使用全库唯一归单的案件。\n'
+                          f'report_orders AS (\n{self.annual_report_source}\n)\n')
+            if department_report:
+                aliases = '、'.join(f'{name} AS {field}' for field, name in columns.items())
+                rules += '最终 SELECT 必须包含以下指标并使用指定别名：' + aliases + '。毛利润率输出百分数。'
+            self.sql_message.append(HumanPromptMessage(content=rules))
         for attempt in range(2):
             chunks = list(self.generate_sql(session))
             answer = ''.join(chunk.get('content') or '' for chunk in chunks)
             sql, _ = self.check_sql(session, answer, OperationEnum.GENERATE_SQL)
-            self.sales_context.validate(self.ds.id)
-            catalog, schema = load_query_catalog(self.ds, self.sales_context)
+            if self.sales_context:
+                self.sales_context.validate(self.ds.id)
+                catalog, schema = load_query_catalog(self.ds, self.sales_context)
             try:
-                compile_scoped_sql(sql, self.sales_context.scope, catalog=catalog, schema=schema)
+                if self.sales_context:
+                    compile_scoped_sql(sql, self.sales_context.scope, catalog=catalog, schema=schema)
+                if department_grain:
+                    validate_department_sql(sql, department_report, columns, self.annual_report_source)
             except SalesQueryRejected as exc:
                 trigger_log_error(session, self.current_logs[OperationEnum.GENERATE_SQL])
                 if attempt:
@@ -1160,7 +1205,7 @@ class LLMService:
             return None
         return self.build_table_filter(session=_session, sql=sql, filters=filters)
 
-    def generate_chart(self, _session: Session, chart_type: Optional[str] = '', schema: Optional[str] = ''):
+    def generate_chart(self, _session: Session, chart_type: Optional[str] = '', schema: Optional[str] = '', *, fields=()):
         # append current question
         self.chart_message.append(HumanMessage(self.chat_question.chart_user_question(chart_type, schema)))
 
@@ -1179,7 +1224,11 @@ class LLMService:
         full_thinking_text = ''
         full_chart_text = ''
         token_usage = {}
-        res = process_stream(self.llm.stream(self.chart_message), token_usage)
+        if (self.org_report_columns or is_department_report(self.chat_question.question)) and self.uses_sales_report_rules():
+            table = report_table(fields, self.chat_question.question, self.org_report_columns or REPORT_COLUMNS)
+            res = [{'content': orjson.dumps(table).decode()}]
+        else:
+            res = process_stream(self.llm.stream(self.chart_message), token_usage)
         for chunk in res:
             if chunk.get('content'):
                 full_chart_text += chunk.get('content')
@@ -1697,7 +1746,7 @@ class LLMService:
             if in_chat:
                 yield progress_event('chart')
             used_tables_schema, used_tables = build_sales_schema(
-                _session, self.current_user, self.ds, self.sales_context.scope) if self.sales_context else self.out_ds_instance.get_db_schema(
+                _session, self.current_user, self.ds, self.sales_context.scope, self.chat_question.question) if self.sales_context else self.out_ds_instance.get_db_schema(
                 self.ds.id, self.chat_question.question, embedding=False,
                 table_list=tables) if self.out_ds_instance else get_table_schema(
                 session=_session,
@@ -1706,7 +1755,7 @@ class LLMService:
                 question=self.chat_question.question,
                 embedding=False, table_list=tables)
             SQLBotLogUtil.info('used_tables_schema: \n' + used_tables_schema)
-            chart_res = self.generate_chart(_session, chart_type, used_tables_schema)
+            chart_res = self.generate_chart(_session, chart_type, used_tables_schema, fields=result['fields'])
             full_chart_text = ''
             for chunk in chart_res:
                 full_chart_text += chunk.get('content')
@@ -1784,8 +1833,8 @@ class LLMService:
                 json_result.update(failure_response(e))
             elif self.sales_context and not isinstance(e, SingleMessageError):
                 code = 'sales_model_unavailable' if isinstance(e, APIConnectionError) else 'sales_query_failed'
-                error_msg = orjson.dumps(sales_notice(code=code)).decode()
-                json_result.update(failure_response(code=code))
+                json_result.update(failure_response(e, code=code))
+                error_msg = orjson.dumps(json_result['notice']).decode()
             elif isinstance(e, SingleMessageError):
                 error_msg = str(e)
             elif isinstance(e, SQLBotDBConnectionError):
@@ -1974,8 +2023,8 @@ class LLMService:
                 json_result.update(failure_response(e))
             elif self.sales_context and not isinstance(e, SingleMessageError):
                 code = 'sales_model_unavailable' if isinstance(e, APIConnectionError) else 'sales_query_failed'
-                error_msg = orjson.dumps(sales_notice(code=code)).decode()
-                json_result.update(failure_response(code=code))
+                json_result.update(failure_response(e, code=code))
+                error_msg = orjson.dumps(json_result['notice']).decode()
             elif isinstance(e, SingleMessageError):
                 error_msg = str(e)
             else:

@@ -39,7 +39,29 @@ class SalesNoticeTests(unittest.TestCase):
         response = failure_response(caught.exception)
         self.assertEqual(response['error'], 'sales_query_unsupported')
         self.assertNotIn('secret_function', str(response))
-        self.assertIn('不代表你的组织权限被取消', response['notice']['message'])
+        self.assertIn('未允许的函数', response['notice']['message'])
+
+    def test_invalid_column_shows_only_the_column(self):
+        from common.error import ParseSQLResultError
+        exc = ParseSQLResultError("Invalid column name 'FNAME'. private driver details")
+        notice = sales_notice(exc, code='sales_query_failed')
+        self.assertIn('FNAME', notice['message'])
+        self.assertNotIn('private', str(notice))
+
+    def test_conversion_error_exposes_types_and_number_without_row_data(self):
+        from common.error import ParseSQLResultError
+        exc = ParseSQLResultError("(245, b\"Conversion failed when converting the nvarchar "
+                                  "value 'internal-value' to data type int.DB-Lib error message 20018\")")
+        notice = failure_response(exc, code='sales_query_failed')['notice']
+        self.assertIn('245', notice['title'])
+        self.assertIn('nvarchar 类型的值转换为 int', notice['message'])
+        self.assertNotIn('internal-value', str(notice))
+
+    def test_other_database_errors_retain_the_driver_error_number(self):
+        from common.error import ParseSQLResultError
+        notice = sales_notice(ParseSQLResultError("(8115, b'private details')"), code='sales_query_failed')
+        self.assertIn('8115', notice['title'])
+        self.assertNotIn('private', str(notice))
 
     def test_internal_exception_details_never_enter_public_notice(self):
         for code in ('sales_access_denied', 'sales_scope_changed', 'sales_query_failed', 'sales_model_unavailable', 'unknown'):
@@ -51,6 +73,13 @@ class SalesNoticeTests(unittest.TestCase):
         notice = sales_notice(code='sales_model_unavailable')
         self.assertIn('模型服务', notice['title'])
         self.assertIn('无需修改问题描述', notice['message'])
+
+    def test_datasource_connection_failure_identifies_pre_sql_stage(self):
+        from common.error import SQLBotDBConnectionError
+        response = failure_response(SQLBotDBConnectionError('private driver details'), code='sales_query_failed')
+        self.assertEqual(response['error'], 'sales_datasource_unavailable')
+        self.assertIn('生成 SQL 前', response['notice']['message'])
+        self.assertNotIn('private', str(response))
 
 
 if __name__ == '__main__': unittest.main()

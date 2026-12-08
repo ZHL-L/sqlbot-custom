@@ -3,7 +3,8 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [switch]$StopPostgres,
-    [string]$PostgresHome = $env:SQLBOT_PG_HOME
+    [string]$PostgresHome = $env:SQLBOT_PG_HOME,
+    [ValidateRange(1, 65535)][int]$FrontendPort = 16173
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,7 +18,7 @@ $pythonPaths = @(
 ) | Where-Object { $_ }
 
 $services = @(
-    @{ Name = 'frontend'; Port = 5173; Pattern = [regex]::Escape((Join-Path $root 'frontend\node_modules\vite\bin\vite.js')); Python = $false },
+    @{ Name = 'frontend'; Port = $FrontendPort; Pattern = [regex]::Escape((Join-Path $root 'frontend\node_modules\vite\bin\vite.js')); Python = $false },
     @{ Name = 'mcp'; Port = 8001; Pattern = '\buvicorn\s+main:mcp_app\s.*--port\s+8001\b'; Python = $true },
     @{ Name = 'backend'; Port = 8000; Pattern = '\buvicorn\s+main:app\s.*--port\s+8000\b'; Python = $true },
     @{ Name = 'g2-ssr'; Port = 3000; Pattern = [regex]::Escape((Join-Path $root 'g2-ssr\app.js')); Python = $false }
@@ -57,10 +58,36 @@ foreach ($target in $targets) {
 }
 
 if ($StopPostgres) {
-    $pgHome = if ($PostgresHome) { $PostgresHome } else { 'D:\pgsql' }
-    $pgCtl = Join-Path $pgHome 'bin\pg_ctl.exe'
-    $pgData = Join-Path $pgHome 'data'
-    if (-not (Test-Path -LiteralPath $pgCtl)) { throw "pg_ctl not found: $pgCtl" }
+    # 定位 PostgreSQL 的 bin 与 data 目录，兼容独立安装版与 Conda 版两种布局。
+    $pgHome = if ($PostgresHome) { $PostgresHome } else { $null }
+    $pgBin = $null
+    $pgData = $null
+    $homeCandidates = @()
+    if ($pgHome) {
+        $homeCandidates += $pgHome
+    } else {
+        $homeCandidates += (Join-Path $root '.tools\pgsql')
+        $homeCandidates += (Join-Path $root '.tools\pgsql\Library')
+        $homeCandidates += 'D:\pgsql'
+    }
+    foreach ($cand in $homeCandidates) {
+        foreach ($binRel in @('bin', 'Library\bin')) {
+            $binPath = Join-Path $cand $binRel
+            if (Test-Path -LiteralPath (Join-Path $binPath 'pg_ctl.exe')) { $pgBin = $binPath; break }
+        }
+        if ($pgBin) {
+            foreach ($dataRel in @('Library\data', 'data')) {
+                $dataPath = Join-Path $cand $dataRel
+                if (Test-Path -LiteralPath (Join-Path $dataPath 'PG_VERSION')) { $pgData = $dataPath; break }
+            }
+            if ($pgData) { break }
+            $pgBin = $null
+        }
+    }
+    if (-not $pgBin -or -not $pgData) {
+        throw 'pg_ctl / data directory not found. Specify -PostgresHome or SQLBOT_PG_HOME.'
+    }
+    $pgCtl = Join-Path $pgBin 'pg_ctl.exe'
     if ($PSCmdlet.ShouldProcess($pgData, 'Gracefully stop PostgreSQL (fast mode)')) {
         & $pgCtl -D $pgData status
         $pgStatus = $LASTEXITCODE

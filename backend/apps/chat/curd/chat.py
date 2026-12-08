@@ -6,7 +6,6 @@ import orjson
 import sqlparse
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy import desc, func
-from sqlalchemy.orm import aliased
 
 from apps.chat.models.chat_model import Chat, ChatRecord, CreateChat, ChatInfo, RenameChat, ChatQuestion, ChatLog, \
     TypeEnum, OperationEnum, ChatRecordResult, ChatLogHistory, ChatLogHistoryItem, ChatItem
@@ -390,10 +389,11 @@ def get_chat_with_records(session: SessionDep, chart_id: int, current_user: Curr
         chat_info.datasource_name = ds.name
         chat_info.ds_type = ds.type
 
-    sql_alias_log = aliased(ChatLog)
-    chart_alias_log = aliased(ChatLog)
-    analysis_alias_log = aliased(ChatLog)
-    predict_alias_log = aliased(ChatLog)
+    def latest_reasoning(operation):
+        return (select(ChatLog.reasoning_content)
+                .where(ChatLog.pid == ChatRecord.id, ChatLog.type == TypeEnum.CHAT,
+                       ChatLog.operate == operation)
+                .order_by(ChatLog.id.desc()).limit(1).scalar_subquery())
 
     stmt = (select(ChatRecord.id, ChatRecord.chat_id, ChatRecord.create_time, ChatRecord.finish_time,
                    ChatRecord.question, ChatRecord.sql_answer, ChatRecord.sql, ChatRecord.datasource,
@@ -402,23 +402,11 @@ def get_chat_with_records(session: SessionDep, chart_id: int, current_user: Curr
                    ChatRecord.regenerate_record_id,
                    ChatRecord.recommended_question, ChatRecord.first_chat,
                    ChatRecord.finish, ChatRecord.error,
-                   sql_alias_log.reasoning_content.label('sql_reasoning_content'),
-                   chart_alias_log.reasoning_content.label('chart_reasoning_content'),
-                   analysis_alias_log.reasoning_content.label('analysis_reasoning_content'),
-                   predict_alias_log.reasoning_content.label('predict_reasoning_content')
+                   latest_reasoning(OperationEnum.GENERATE_SQL).label('sql_reasoning_content'),
+                   latest_reasoning(OperationEnum.GENERATE_CHART).label('chart_reasoning_content'),
+                   latest_reasoning(OperationEnum.ANALYSIS).label('analysis_reasoning_content'),
+                   latest_reasoning(OperationEnum.PREDICT_DATA).label('predict_reasoning_content')
                    )
-    .outerjoin(sql_alias_log, and_(sql_alias_log.pid == ChatRecord.id,
-                                   sql_alias_log.type == TypeEnum.CHAT,
-                                   sql_alias_log.operate == OperationEnum.GENERATE_SQL))
-    .outerjoin(chart_alias_log, and_(chart_alias_log.pid == ChatRecord.id,
-                                     chart_alias_log.type == TypeEnum.CHAT,
-                                     chart_alias_log.operate == OperationEnum.GENERATE_CHART))
-    .outerjoin(analysis_alias_log, and_(analysis_alias_log.pid == ChatRecord.id,
-                                        analysis_alias_log.type == TypeEnum.CHAT,
-                                        analysis_alias_log.operate == OperationEnum.ANALYSIS))
-    .outerjoin(predict_alias_log, and_(predict_alias_log.pid == ChatRecord.id,
-                                       predict_alias_log.type == TypeEnum.CHAT,
-                                       predict_alias_log.operate == OperationEnum.PREDICT_DATA))
     .where(and_(ChatRecord.create_by == current_user.id, ChatRecord.chat_id == chart_id)).order_by(
         ChatRecord.create_time))
     if with_data:

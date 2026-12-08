@@ -531,19 +531,28 @@ def get_table_sample_data(ds: CoreDatasource, table_name: str, fields: list) -> 
     return ""
 
 
+def model_field_lists(ds, objects, question):
+    if ds.type == 'sqlServer' and any(obj.table.table_name.lower() == 't_sal_order' for obj in objects):
+        from apps.sales.schema import prompt_fields
+        return prompt_fields(objects, ds.table_relation or [], question)
+    return {str(obj.table.id): obj.fields or [] for obj in objects}
+
+
 def get_tables_sample_data(session: SessionDep, current_user: CurrentUser, ds: CoreDatasource,
-                           table_list: list[str] = None) -> str:
+                           table_list: list[str] = None, question: str = '') -> str:
     """Get sample data (3 rows) for all tables to help AI understand the data"""
     table_objs = get_table_obj_by_ds(session=session, current_user=current_user, ds=ds)
     if len(table_objs) == 0:
         return ""
 
+    selected = model_field_lists(ds, table_objs, question)
     sample_data_parts = []
     for obj in table_objs:
         if table_list is not None and obj.table.table_name not in table_list:
             continue
-        if obj.fields:
-            sample = get_table_sample_data(ds, obj.table.table_name, obj.fields)
+        fields = selected[str(obj.table.id)]
+        if fields:
+            sample = get_table_sample_data(ds, obj.table.table_name, fields)
             if sample:
                 sample_data_parts.append(f"# Table: {obj.table.table_name}\n{sample}")
     return "\n".join(sample_data_parts)
@@ -561,6 +570,7 @@ def get_table_schema(session: SessionDep, current_user: CurrentUser, ds: CoreDat
     tables = []
     all_tables = []  # temp save all tables
     table_name_list = []
+    selected = model_field_lists(ds, table_objs, question)
     for obj in table_objs:
         # 如果传入了table_list，则只处理在列表中的表
         if table_list is not None and obj.table.table_name not in table_list:
@@ -582,7 +592,7 @@ def get_table_schema(session: SessionDep, current_user: CurrentUser, ds: CoreDat
         fields_info = []
         if obj.fields:
             field_list = []
-            for field in obj.fields:
+            for field in selected[str(obj.table.id)]:
                 field_comment = ''
                 if field.custom_comment:
                     field_comment = field.custom_comment.strip()

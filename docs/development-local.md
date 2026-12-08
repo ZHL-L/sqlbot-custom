@@ -47,7 +47,7 @@ powershell -ExecutionPolicy Bypass -File .\start-local.ps1
 | g2-ssr | `http://localhost:3000` | MCP 图表图片渲染 |
 | Web API | `http://localhost:8000` | SQLBot 后端与构建版网页 |
 | MCP | `http://localhost:8001/mcp` | MCP SSE 服务 |
-| Vite | `http://localhost:5173` | 前端开发与热更新 |
+| Vite | `http://localhost:16173` | 前端开发与热更新 |
 
 只重启 Python 后端与 MCP：
 

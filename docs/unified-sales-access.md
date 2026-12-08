@@ -3,7 +3,7 @@
 ## 管理员如何使用
 
 以系统管理员登录 SQLBot，进入左下角头像的系统管理 → **销售组织权限**。
-地址为 `/#/system/sales-access`。开发环境可访问 `http://localhost:5173/#/system/sales-access`。
+地址为 `/#/system/sales-access`。开发环境可访问 `http://localhost:16173/#/system/sales-access`。
 
 1. 点击现有成员的“编辑”，或“添加成员”。填写准确的企微通讯录 userid。
 2. 选择同一个人的网页账号。这里只列出销售数据源所在工作空间的账号；如不存在，先在用户管理创建账号并加入该工作空间。

@@ -224,8 +224,10 @@ function onExitFullScreen() {
 }
 
 const sqlShow = ref(false)
+const sqlExpanded = ref(false)
 
 function showSql() {
+  sqlExpanded.value = false
   sqlShow.value = true
 }
 
@@ -643,12 +645,21 @@ function getBaseAxis() {
 
     <el-drawer
       v-model="sqlShow"
-      :size="!isCompletePage ? '100%' : 'min(960px, 100vw)'"
+      :size="sqlExpanded || !isCompletePage ? '100%' : 'min(960px, 100vw)'"
+      append-to-body
       title="查询逻辑"
       destroy-on-close
       direction="rtl"
+      header-class="chart-sql-drawer-header"
       body-class="chart-sql-drawer-body"
     >
+      <template #header="{ titleId, titleClass }">
+        <span :id="titleId" :class="titleClass">查询逻辑</span>
+        <el-button v-if="isCompletePage" text :aria-pressed="sqlExpanded" @click="sqlExpanded = !sqlExpanded">
+          <el-icon><icon_window_mini_outlined v-if="sqlExpanded" /><icon_window_max_outlined v-else /></el-icon>
+          <span>{{ sqlExpanded ? '退出全屏' : '全屏' }}</span>
+        </el-button>
+      </template>
       <QueryLogic v-if="sqlShow && message.record?.sql" :sql="message.record.sql" />
       <el-empty v-else description="暂无可查看的 SQL" />
     </el-drawer>
@@ -673,6 +684,15 @@ function getBaseAxis() {
 .chart-fullscreen-dialog-body {
   padding: 0;
   height: 100%;
+}
+
+.chart-sql-drawer-header {
+  gap: 12px;
+
+  .ed-drawer__close-btn {
+    position: static;
+    flex: none;
+  }
 }
 
 .chart-sql-drawer-body {
